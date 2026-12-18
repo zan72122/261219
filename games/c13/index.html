@@ -1,0 +1,3307 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+<title>🎈</title>
+<style>
+  * {
+    box-sizing: border-box;
+    margin: 0;
+    padding: 0;
+    -webkit-touch-callout: none;
+    -webkit-user-select: none;
+    user-select: none;
+  }
+  html, body {
+    width: 100%;
+    height: 100%;
+    overflow: hidden;
+    background: #7ec8ff;
+    touch-action: none;
+  }
+  canvas {
+    display: block;
+    width: 100%;
+    height: 100%;
+    touch-action: none;
+  }
+</style>
+</head>
+<body>
+<canvas id="game"></canvas>
+<script>
+(() => {
+  'use strict';
+
+  const canvas = document.getElementById('game');
+  const ctx = canvas.getContext('2d', { alpha: false });
+
+  const W = 1180;
+  const H = 820;
+  let viewScale = 1;
+  let viewOffsetX = 0;
+  let viewOffsetY = 0;
+  let dpr = 1;
+
+  function resize() {
+    dpr = Math.min(2, window.devicePixelRatio || 1);
+    const iw = window.innerWidth;
+    const ih = window.innerHeight;
+    canvas.width = Math.max(1, Math.floor(iw * dpr));
+    canvas.height = Math.max(1, Math.floor(ih * dpr));
+    viewScale = Math.min(iw / W, ih / H);
+    viewOffsetX = (iw - W * viewScale) * 0.5;
+    viewOffsetY = (ih - H * viewScale) * 0.5;
+  }
+  window.addEventListener('resize', resize);
+  resize();
+
+  function clamp(v, lo, hi) { return v < lo ? lo : (v > hi ? hi : v); }
+  function lerp(a, b, t) { return a + (b - a) * t; }
+
+  function hexToRgb(hex) {
+    const n = parseInt(hex.slice(1), 16);
+    return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
+  }
+  function lerpColor(h1, h2, t) {
+    const c = clamp(t, 0, 1);
+    const a = hexToRgb(h1);
+    const b = hexToRgb(h2);
+    return `rgb(${Math.round(lerp(a[0], b[0], c))},${Math.round(lerp(a[1], b[1], c))},${Math.round(lerp(a[2], b[2], c))})`;
+  }
+
+  function rRect(c, x, y, w, h, r) {
+    const rr = Math.max(0, Math.min(r, Math.abs(w) * 0.5, Math.abs(h) * 0.5));
+    c.beginPath();
+    c.moveTo(x + rr, y);
+    c.arcTo(x + w, y, x + w, y + h, rr);
+    c.arcTo(x + w, y + h, x, y + h, rr);
+    c.arcTo(x, y + h, x, y, rr);
+    c.arcTo(x, y, x + w, y, rr);
+    c.closePath();
+  }
+
+  function safeEllipse(c, x, y, rx, ry, rot = 0, sa = 0, ea = Math.PI * 2) {
+    c.ellipse(x, y, Math.max(0.2, rx), Math.max(0.2, ry), rot, sa, ea);
+  }
+
+  // --- Comical & Gentle WebAudio Engine ---
+  const SFX = (() => {
+    let actx = null;
+    let master = null;
+
+    function ensure() {
+      if (!actx) {
+        const AC = window.AudioContext || window.webkitAudioContext;
+        if (!AC) return null;
+        actx = new AC();
+        master = actx.createGain();
+        master.gain.value = 0.45;
+        master.connect(actx.destination);
+      }
+      if (actx.state === 'suspended') {
+        actx.resume().catch(() => {});
+      }
+      return actx;
+    }
+
+    function noiseBuffer(ac, dur) {
+      const len = Math.max(1, Math.floor(ac.sampleRate * dur));
+      const buf = ac.createBuffer(1, len, ac.sampleRate);
+      const data = buf.getChannelData(0);
+      for (let i = 0; i < len; i++) {
+        data[i] = (Math.random() * 2 - 1) * Math.exp(-i / (len * 0.45));
+      }
+      return buf;
+    }
+
+    function playPump(airRatio, inDanger) {
+      try {
+        const ac = ensure();
+        if (!ac) return;
+        const t = ac.currentTime;
+
+        const nSrc = ac.createBufferSource();
+        nSrc.buffer = noiseBuffer(ac, 0.12);
+        const bp = ac.createBiquadFilter();
+        bp.type = 'bandpass';
+        bp.frequency.setValueAtTime(clamp(620 + airRatio * 750, 200, 5000), t);
+        bp.Q.value = 2.0;
+        const ng = ac.createGain();
+        ng.gain.setValueAtTime(0.18, t);
+        ng.gain.exponentialRampToValueAtTime(0.001, t + 0.11);
+        nSrc.connect(bp);
+        bp.connect(ng);
+        ng.connect(master);
+        nSrc.start(t);
+
+        const osc = ac.createOscillator();
+        const mod = ac.createOscillator();
+        const modG = ac.createGain();
+        const g = ac.createGain();
+        osc.type = inDanger ? 'sawtooth' : 'triangle';
+        const baseF = clamp(240 + airRatio * 580, 120, 2100);
+        osc.frequency.setValueAtTime(baseF * 0.85, t + 0.015);
+        osc.frequency.exponentialRampToValueAtTime(baseF * (inDanger ? 1.32 : 1.15), t + 0.16);
+        osc.frequency.exponentialRampToValueAtTime(baseF * 0.96, t + 0.24);
+
+        mod.frequency.value = inDanger ? 36 : 18;
+        modG.gain.value = inDanger ? 52 : 16;
+        mod.connect(modG);
+        modG.connect(osc.frequency);
+
+        const lp = ac.createBiquadFilter();
+        lp.type = 'lowpass';
+        lp.frequency.value = inDanger ? 1950 : 1350;
+
+        g.gain.setValueAtTime(0.001, t);
+        g.gain.linearRampToValueAtTime(inDanger ? 0.23 : 0.15, t + 0.04);
+        g.gain.exponentialRampToValueAtTime(0.001, t + 0.25);
+
+        osc.connect(lp);
+        lp.connect(g);
+        g.connect(master);
+        osc.start(t + 0.01);
+        mod.start(t + 0.01);
+        osc.stop(t + 0.26);
+        mod.stop(t + 0.26);
+      } catch (e) {}
+    }
+
+    function playCreak(intensity) {
+      try {
+        const ac = ensure();
+        if (!ac) return;
+        const t = ac.currentTime;
+        const osc = ac.createOscillator();
+        const g = ac.createGain();
+        osc.type = 'triangle';
+        const f = clamp(700 + intensity * 460 + Math.random() * 90, 300, 2300);
+        osc.frequency.setValueAtTime(f, t);
+        osc.frequency.linearRampToValueAtTime(f * 1.2, t + 0.06);
+        osc.frequency.linearRampToValueAtTime(f * 0.9, t + 0.12);
+        g.gain.setValueAtTime(0.001, t);
+        g.gain.linearRampToValueAtTime(0.09 + intensity * 0.06, t + 0.03);
+        g.gain.exponentialRampToValueAtTime(0.001, t + 0.13);
+        osc.connect(g);
+        g.connect(master);
+        osc.start(t);
+        osc.stop(t + 0.14);
+      } catch (e) {}
+    }
+
+    function playNervousSqueak() {
+      try {
+        const ac = ensure();
+        if (!ac) return;
+        const t = ac.currentTime;
+        const osc = ac.createOscillator();
+        const g = ac.createGain();
+        osc.type = 'sine';
+        osc.frequency.setValueAtTime(590, t);
+        osc.frequency.exponentialRampToValueAtTime(920, t + 0.07);
+        osc.frequency.exponentialRampToValueAtTime(650, t + 0.13);
+        g.gain.setValueAtTime(0.1, t);
+        g.gain.exponentialRampToValueAtTime(0.001, t + 0.14);
+        osc.connect(g);
+        g.connect(master);
+        osc.start(t);
+        osc.stop(t + 0.15);
+      } catch (e) {}
+    }
+
+    function playBoingBack() {
+      try {
+        const ac = ensure();
+        if (!ac) return;
+        const t = ac.currentTime;
+        const osc = ac.createOscillator();
+        const g = ac.createGain();
+        osc.type = 'sine';
+        osc.frequency.setValueAtTime(240, t);
+        osc.frequency.exponentialRampToValueAtTime(530, t + 0.11);
+        osc.frequency.exponentialRampToValueAtTime(300, t + 0.22);
+        g.gain.setValueAtTime(0.18, t);
+        g.gain.exponentialRampToValueAtTime(0.001, t + 0.24);
+        osc.connect(g);
+        g.connect(master);
+        osc.start(t);
+        osc.stop(t + 0.25);
+      } catch (e) {}
+    }
+
+    function playPopSuccess(isMega) {
+      try {
+        const ac = ensure();
+        if (!ac) return;
+        const t = ac.currentTime;
+
+        const thump = ac.createOscillator();
+        const tg = ac.createGain();
+        thump.type = 'sine';
+        thump.frequency.setValueAtTime(isMega ? 235 : 198, t);
+        thump.frequency.exponentialRampToValueAtTime(46, t + 0.23);
+        tg.gain.setValueAtTime(isMega ? 0.5 : 0.4, t);
+        tg.gain.exponentialRampToValueAtTime(0.001, t + 0.25);
+        thump.connect(tg);
+        tg.connect(master);
+        thump.start(t);
+        thump.stop(t + 0.26);
+
+        const ns = ac.createBufferSource();
+        ns.buffer = noiseBuffer(ac, 0.21);
+        const lp = ac.createBiquadFilter();
+        lp.type = 'lowpass';
+        lp.frequency.setValueAtTime(1450, t);
+        lp.frequency.exponentialRampToValueAtTime(340, t + 0.19);
+        const ng = ac.createGain();
+        ng.gain.setValueAtTime(0.34, t);
+        ng.gain.exponentialRampToValueAtTime(0.001, t + 0.2);
+        ns.connect(lp);
+        lp.connect(ng);
+        ng.connect(master);
+        ns.start(t);
+
+        const sw = ac.createOscillator();
+        const swg = ac.createGain();
+        sw.type = 'sine';
+        sw.frequency.setValueAtTime(420, t + 0.04);
+        sw.frequency.exponentialRampToValueAtTime(isMega ? 1360 : 1120, t + 0.24);
+        swg.gain.setValueAtTime(0.17, t + 0.04);
+        swg.gain.exponentialRampToValueAtTime(0.001, t + 0.28);
+        sw.connect(swg);
+        swg.connect(master);
+        sw.start(t + 0.04);
+        sw.stop(t + 0.29);
+
+        const notes = isMega ? [523.25, 659.25, 783.99, 1046.5] : [523.25, 659.25, 783.99];
+        notes.forEach((f, idx) => {
+          const o = ac.createOscillator();
+          const og = ac.createGain();
+          o.type = 'triangle';
+          const st = t + 0.12 + idx * 0.055;
+          o.frequency.setValueAtTime(f, st);
+          og.gain.setValueAtTime(0.14, st);
+          og.gain.exponentialRampToValueAtTime(0.001, st + 0.27);
+          o.connect(og);
+          og.connect(master);
+          o.start(st);
+          o.stop(st + 0.29);
+        });
+      } catch (e) {}
+    }
+
+    function playChainHop(stepIdx) {
+      try {
+        const ac = ensure();
+        if (!ac) return;
+        const t = ac.currentTime;
+        const osc = ac.createOscillator();
+        const g = ac.createGain();
+        osc.type = 'triangle';
+        const base = clamp(470 + stepIdx * 95, 300, 1500);
+        osc.frequency.setValueAtTime(base, t);
+        osc.frequency.exponentialRampToValueAtTime(base * 1.55, t + 0.11);
+        g.gain.setValueAtTime(0.17, t);
+        g.gain.exponentialRampToValueAtTime(0.001, t + 0.13);
+        osc.connect(g);
+        g.connect(master);
+        osc.start(t);
+        osc.stop(t + 0.14);
+      } catch (e) {}
+    }
+
+    function playCollectionLand() {
+      try {
+        const ac = ensure();
+        if (!ac) return;
+        const t = ac.currentTime;
+        const o = ac.createOscillator();
+        const g = ac.createGain();
+        o.type = 'sine';
+        o.frequency.setValueAtTime(880, t);
+        o.frequency.exponentialRampToValueAtTime(1318.5, t + 0.09);
+        g.gain.setValueAtTime(0.12, t);
+        g.gain.exponentialRampToValueAtTime(0.001, t + 0.12);
+        o.connect(g);
+        g.connect(master);
+        o.start(t);
+        o.stop(t + 0.13);
+      } catch (e) {}
+    }
+
+    function playSelfPopAndLaugh(animalCount) {
+      try {
+        const ac = ensure();
+        if (!ac) return;
+        const t = ac.currentTime;
+
+        const thump = ac.createOscillator();
+        const tg = ac.createGain();
+        thump.type = 'sine';
+        thump.frequency.setValueAtTime(175, t);
+        thump.frequency.exponentialRampToValueAtTime(42, t + 0.25);
+        tg.gain.setValueAtTime(0.36, t);
+        tg.gain.exponentialRampToValueAtTime(0.001, t + 0.26);
+        thump.connect(tg);
+        tg.connect(master);
+        thump.start(t);
+        thump.stop(t + 0.27);
+
+        const ns = ac.createBufferSource();
+        ns.buffer = noiseBuffer(ac, 0.18);
+        const lp = ac.createBiquadFilter();
+        lp.type = 'lowpass';
+        lp.frequency.value = 950;
+        const ng = ac.createGain();
+        ng.gain.setValueAtTime(0.25, t);
+        ng.gain.exponentialRampToValueAtTime(0.001, t + 0.18);
+        ns.connect(lp);
+        lp.connect(ng);
+        ng.connect(master);
+        ns.start(t);
+
+        const wahNotes = [311.13, 293.66, 277.18, 246.94];
+        wahNotes.forEach((f, i) => {
+          const o = ac.createOscillator();
+          const flt = ac.createBiquadFilter();
+          const og = ac.createGain();
+          o.type = 'sawtooth';
+          const st = t + 0.14 + i * 0.16;
+          const dur = i === 3 ? 0.36 : 0.14;
+          o.frequency.setValueAtTime(f, st);
+          if (i === 3) o.frequency.linearRampToValueAtTime(f * 0.86, st + dur);
+          flt.type = 'lowpass';
+          flt.frequency.setValueAtTime(900, st);
+          flt.frequency.linearRampToValueAtTime(420, st + dur);
+          og.gain.setValueAtTime(0.11, st);
+          og.gain.exponentialRampToValueAtTime(0.001, st + dur);
+          o.connect(flt);
+          flt.connect(og);
+          og.connect(master);
+          o.start(st);
+          o.stop(st + dur + 0.02);
+        });
+
+        const puffs = Math.min(8, Math.max(4, animalCount + 2));
+        for (let i = 0; i < puffs; i++) {
+          const o = ac.createOscillator();
+          const g = ac.createGain();
+          o.type = 'triangle';
+          const st = t + 0.28 + i * 0.11;
+          const f = i % 2 === 0 ? 740 : 622;
+          o.frequency.setValueAtTime(f, st);
+          o.frequency.exponentialRampToValueAtTime(f * 1.15, st + 0.07);
+          g.gain.setValueAtTime(0.09, st);
+          g.gain.exponentialRampToValueAtTime(0.001, st + 0.09);
+          o.connect(g);
+          g.connect(master);
+          o.start(st);
+          o.stop(st + 0.1);
+        }
+      } catch (e) {}
+    }
+
+    function playScrapRustle() {
+      try {
+        const ac = ensure();
+        if (!ac) return;
+        const t = ac.currentTime;
+        const o = ac.createOscillator();
+        const g = ac.createGain();
+        o.type = 'sine';
+        const f = 460 + Math.random() * 280;
+        o.frequency.setValueAtTime(f, t);
+        o.frequency.exponentialRampToValueAtTime(f * 1.35, t + 0.07);
+        g.gain.setValueAtTime(0.11, t);
+        g.gain.exponentialRampToValueAtTime(0.001, t + 0.08);
+        o.connect(g);
+        g.connect(master);
+        o.start(t);
+        o.stop(t + 0.09);
+      } catch (e) {}
+    }
+
+    function playStageChime() {
+      try {
+        const ac = ensure();
+        if (!ac) return;
+        const t = ac.currentTime;
+        [587.33, 739.99, 880].forEach((f, i) => {
+          const o = ac.createOscillator();
+          const g = ac.createGain();
+          o.type = 'sine';
+          const st = t + i * 0.08;
+          o.frequency.setValueAtTime(f, st);
+          g.gain.setValueAtTime(0.08, st);
+          g.gain.exponentialRampToValueAtTime(0.001, st + 0.32);
+          o.connect(g);
+          g.connect(master);
+          o.start(st);
+          o.stop(st + 0.33);
+        });
+      } catch (e) {}
+    }
+
+    return {
+      ensure,
+      playPump,
+      playCreak,
+      playNervousSqueak,
+      playBoingBack,
+      playPopSuccess,
+      playChainHop,
+      playCollectionLand,
+      playSelfPopAndLaugh,
+      playScrapRustle,
+      playStageChime
+    };
+  })();
+
+  // --- 4 Time Stages ---
+  // 0: 朝の広場, 1: 昼の縁日, 2: 夕方の夕焼け, 3: 夜のライトアップ
+  const STAGES = [
+    {
+      skyTop: '#64c2ff',
+      skyBot: '#dff5ff',
+      hillBack: '#93de7e',
+      hillFront: '#70c85e',
+      rugOuter: '#ffe5a3',
+      rugInner: '#fff4d2',
+      rugBorder: '#ffb74d',
+      animalCount: 4,
+      balloonTypesUnlocked: 4
+    },
+    {
+      skyTop: '#2ea0ff',
+      skyBot: '#bce8ff',
+      hillBack: '#7cd664',
+      hillFront: '#5bbd4b',
+      rugOuter: '#ffe082',
+      rugInner: '#fff8e1',
+      rugBorder: '#ff8a65',
+      animalCount: 5,
+      balloonTypesUnlocked: 6
+    },
+    {
+      skyTop: '#6b4994',
+      skyBot: '#ff934f',
+      hillBack: '#c77c54',
+      hillFront: '#a66149',
+      rugOuter: '#f7c188',
+      rugInner: '#ffe0ba',
+      rugBorder: '#ef6c00',
+      animalCount: 6,
+      balloonTypesUnlocked: 8
+    },
+    {
+      skyTop: '#162252',
+      skyBot: '#324c8f',
+      hillBack: '#2b4d5c',
+      hillFront: '#203c4a',
+      rugOuter: '#8d9bc9',
+      rugInner: '#b5c1e8',
+      rugBorder: '#ffd54f',
+      animalCount: 7,
+      balloonTypesUnlocked: 10
+    }
+  ];
+
+  // --- 8 Animal Species ---
+  const SPECIES = [
+    { id: 'rabbit', fur: '#fff6f8', sub: '#ffc2d4', ear: '#ffb0c8', cheek: '#ff8fab', scarf: '#4fc3f7' },
+    { id: 'bear',   fur: '#c68652', sub: '#f2d3b3', ear: '#9e6234', cheek: '#ff8a80', scarf: '#ffd54f' },
+    { id: 'cat',    fur: '#ffb763', sub: '#fff3e0', ear: '#f08c3a', cheek: '#ff80ab', scarf: '#ef5350' },
+    { id: 'dog',    fur: '#e3a869', sub: '#fff7eb', ear: '#9c6735', cheek: '#ff8a80', scarf: '#26a69a' },
+    { id: 'monkey', fur: '#9c6644', sub: '#f5cfa8', ear: '#e6b88a', cheek: '#ff8a80', scarf: '#9ccc65' },
+    { id: 'fox',    fur: '#f38336', sub: '#fff6ec', ear: '#5c3317', cheek: '#ff9e80', scarf: '#66bb6a' },
+    { id: 'panda',  fur: '#ffffff', sub: '#2e3138', ear: '#2e3138', cheek: '#ff8fab', scarf: '#ff7043' },
+    { id: 'penguin',fur: '#4f83cc', sub: '#ffffff', ear: '#ffb300', cheek: '#ff8fab', scarf: '#ab47bc' }
+  ];
+
+  // --- 10 Balloon Shapes & Colors ---
+  const BALLOON_TYPES = [
+    { id: 'yellow_round',   color: '#ffe047', accent: '#fff59d', shape: 'round' },
+    { id: 'blue_dots',      color: '#4fc3f7', accent: '#ffffff', shape: 'dots' },
+    { id: 'pink_heart',     color: '#ff77b4', accent: '#ffc4de', shape: 'heart' },
+    { id: 'mint_pear',      color: '#4de0b2', accent: '#b9f6ca', shape: 'pear' },
+    { id: 'orange_star',    color: '#ffa03b', accent: '#ffe082', shape: 'star' },
+    { id: 'lavender_bunny', color: '#ba82ff', accent: '#f3e5f5', shape: 'bunny' },
+    { id: 'melon_stripe',   color: '#64dd64', accent: '#2e9e46', shape: 'stripe' },
+    { id: 'coral_peanut',   color: '#ff8673', accent: '#ffd0c7', shape: 'peanut' },
+    { id: 'rainbow_pastel', color: '#80deea', accent: '#ffab91', shape: 'rainbow' },
+    { id: 'gold_crown',     color: '#ffd54f', accent: '#fff8e1', shape: 'crown' }
+  ];
+
+  // --- World State ---
+  let globalTime = 0;
+  let stageFloat = 0; // Fast progression: 15s idle per stage + 0.45 stage jump per success!
+  let currentStageIdx = 0;
+  let interactedOnce = false;
+
+  // Collections & Progression
+  let successCount = 0;
+  const MAX_SHELF_SLOTS = 12;
+  let sootPhotos = []; // { species, gold, swingPhase, flyT, sx, sy, tx, ty, bounce }
+  let scrapPile = [];  // { x, y, tx, ty, sx, sy, flyT, arcH, rot, color, accent, kind, size, landed, hopY, hopVy }
+  let scrapBasketBounce = 0;
+  let photoShelfBounce = 0;
+
+  // Chain Reaction Visual Arcs & Shockwaves
+  let chainArcs = [];  // { x1, y1, x2, y2, t, maxT, color }
+  let shockwaves = []; // { x, y, r, maxR, alpha, color, width }
+  let particles = [];  // { x, y, vx, vy, size, color, life, maxLife, kind, rot, vrot }
+  let sootClouds = []; // { x, y, vx, vy, r, life, maxLife }
+  let fireworks = [];
+
+  // Rich Ambient World Entities (lively even when completely idle!)
+  const clouds = [
+    { x: 150, y: 120, s: 1.05, v: 22 },
+    { x: 470, y: 102, s: 0.9,  v: 17 },
+    { x: 830, y: 128, s: 1.15, v: 26 },
+    { x: 1090, y: 108, s: 0.82, v: 19 }
+  ];
+  const butterflies = Array.from({ length: 7 }, (_, i) => ({
+    baseX: 150 + i * 145,
+    baseY: 280 + (i % 3) * 65,
+    phase: i * 1.4,
+    speed: 0.7 + (i % 3) * 0.25,
+    col: ['#ff80ab', '#ffd54f', '#80d8ff', '#b9f6ca'][i % 4]
+  }));
+  const flyers = Array.from({ length: 5 }, (_, i) => ({
+    x: 210 * i + 70,
+    y: 145 + (i % 3) * 28,
+    vx: 48 + (i % 2) * 18,
+    phase: i * 1.3
+  }));
+  const petals = Array.from({ length: 18 }, (_, i) => ({
+    x: (i * 83) % W,
+    y: (i * 59) % 640,
+    vx: -24 - (i % 4) * 7,
+    vy: 26 + (i % 3) * 9,
+    rot: i,
+    color: i % 2 === 0 ? '#ffb7c5' : '#ffe082'
+  }));
+  const stars = Array.from({ length: 38 }, (_, i) => ({
+    x: (i * 137 + 40) % W,
+    y: 78 + ((i * 73) % 190),
+    r: 1.6 + (i % 3) * 1.0,
+    phase: i * 0.9
+  }));
+  const fountainDrops = Array.from({ length: 22 }, (_, i) => ({
+    t: i / 22,
+    side: i % 2 === 0 ? -1 : 1,
+    arc: 0.65 + (i % 3) * 0.28
+  }));
+  const popcornKernels = Array.from({ length: 7 }, (_, i) => ({
+    x: (i - 3) * 6.5,
+    y: 0,
+    phase: i * 1.1
+  }));
+  const floatingBgBalloons = Array.from({ length: 4 }, (_, i) => ({
+    x: 180 + i * 270,
+    y: 170 + (i % 2) * 50,
+    vy: -18 - (i % 3) * 6,
+    sway: i * 1.7,
+    col: ['#ff8a80', '#80d8ff', '#ffd54f', '#ce93d8'][i]
+  }));
+
+  // --- Player Foreground Table & Balloon Coordinates (Moved closer & bigger!) ---
+  const TABLE_X = 560;
+  const TABLE_Y = 730;
+  const NOZZLE_X = 560;
+  const NOZZLE_Y = 636;
+  const PUMP_X = 374;
+  const PUMP_Y = 698;
+
+  //Scrap Basket Coordinates (Bottom-Right Corner — Always Visible & Bright!)
+  const BASKET_X = 1042;
+  const BASKET_Y = 748;
+
+  let playerState = {
+    sootTimer: 0,
+    pumpSquash: 0,
+    pawWave: 0
+  };
+
+  let balloon = {
+    typeIdx: 0,
+    air: 0.18,
+    x: NOZZLE_X,
+    y: NOZZLE_Y - 68,
+    squash: 0,
+    dragging: false,
+    pointerId: null,
+    downX: 0,
+    downY: 0,
+    movedDist: 0,
+    pressingAnimal: null,
+    pressTimer: 0,
+    attachingAnimal: null,
+    attachTimer: 0,
+    selfPoppingTimer: 0,
+    dangerDwell: 0,
+    creakCooldown: 0,
+    respawnTimer: 0
+  };
+
+  function getDangerThreshold() {
+    const t = clamp(successCount / 16, 0, 1);
+    return lerp(0.58, 0.71, t);
+  }
+
+  function getPumpAmount() {
+    const t = clamp(successCount / 16, 0, 1);
+    return lerp(0.155, 0.20, t);
+  }
+
+  function getBalloonRadius() {
+    // Much larger, juicy balloon so 5yo immediately sees & grabs it!
+    const idlePulse = Math.sin(globalTime * 3.8) * 3.2;
+    return 56 + balloon.air * 82 + idlePulse;
+  }
+
+  function pickNextBalloonType() {
+    const unlocked = STAGES[currentStageIdx].balloonTypesUnlocked;
+    if (Math.random() < 0.5) {
+      return Math.max(0, unlocked - 1 - Math.floor(Math.random() * 2));
+    }
+    return Math.floor(Math.random() * unlocked);
+  }
+
+  function spawnFreshBalloon(initial = false) {
+    balloon.typeIdx = initial ? 0 : pickNextBalloonType();
+    balloon.air = 0.18;
+    balloon.x = NOZZLE_X;
+    balloon.y = NOZZLE_Y - 68;
+    balloon.squash = 0.35;
+    balloon.dragging = false;
+    balloon.pointerId = null;
+    balloon.pressingAnimal = null;
+    balloon.pressTimer = 0;
+    balloon.attachingAnimal = null;
+    balloon.attachTimer = 0;
+    balloon.selfPoppingTimer = 0;
+    balloon.dangerDwell = 0;
+    balloon.respawnTimer = 0;
+  }
+
+  // --- Rival Animals Setup (Larger & Gathered Tightly Around Center!) ---
+  let animals = [];
+
+  function computeAnimalSlots(count) {
+    // Cozy, tight semicircle right around the player's balloon!
+    const slots = [];
+    for (let i = 0; i < count; i++) {
+      const u = count === 1 ? 0.5 : i / (count - 1);
+      const ang = lerp(Math.PI * 1.04, Math.PI * 1.96, u);
+      const rx = count <= 5 ? 295 : 335;
+      const ry = count <= 5 ? 115 : 128;
+      const cx = TABLE_X + Math.cos(ang) * rx;
+      const cy = 536 + Math.sin(ang) * ry;
+      slots.push({ x: cx, y: cy });
+    }
+    return slots;
+  }
+
+  function syncAnimalsForStage(stageIdx) {
+    const targetCount = STAGES[stageIdx].animalCount;
+    while (animals.length < targetCount) {
+      const usedIds = new Set(animals.map(a => a.species.id));
+      const candidate = SPECIES.find(s => !usedIds.has(s.id)) || SPECIES[animals.length % SPECIES.length];
+      animals.push({
+        species: candidate,
+        x: TABLE_X,
+        y: 470,
+        targetX: TABLE_X,
+        targetY: 470,
+        bobPhase: animals.length * 1.25,
+        blinkTimer: 1.2 + (animals.length % 3) * 0.8,
+        idleActTimer: 1.5 + animals.length * 1.1,
+        idleActType: 0, // 0: none, 1: peek lean, 2: ear wiggle/hop, 3: yawn/stretch
+        idleActDur: 0,
+        state: 'idle', // 'idle' | 'soot_shock' | 'chain_jump' | 'laugh_point'
+        stateTimer: 0,
+        chainDelay: 0,
+        chainFromX: 0,
+        chainFromY: 0,
+        jumpY: 0,
+        jumpVy: 0,
+        nervousAmt: 0,
+        boopTimer: 0,
+        enterScale: 0.1
+      });
+    }
+    while (animals.length > targetCount) {
+      animals.pop();
+    }
+    const slots = computeAnimalSlots(animals.length);
+    animals.forEach((a, i) => {
+      a.targetX = slots[i].x;
+      a.targetY = slots[i].y;
+    });
+  }
+
+  syncAnimalsForStage(0);
+  animals.forEach(a => {
+    a.x = a.targetX;
+    a.y = a.targetY;
+    a.enterScale = 1;
+  });
+  spawnFreshBalloon(true);
+
+  // Seed 3 small colorful starter scraps in the basket so the basket's purpose is visually obvious from frame 1
+  function seedInitialBasketScraps() {
+    const starterCols = ['#ff77b4', '#4fc3f7', '#ffe047'];
+    for (let i = 0; i < 3; i++) {
+      scrapPile.push({
+        x: BASKET_X - 28 + i * 26,
+        y: BASKET_Y - 6 - (i % 2) * 5,
+        tx: BASKET_X - 28 + i * 26,
+        ty: BASKET_Y - 6 - (i % 2) * 5,
+        sx: BASKET_X,
+        sy: BASKET_Y,
+        flyT: 1,
+        arcH: 0,
+        rot: i * 0.9,
+        color: starterCols[i],
+        accent: '#ffffff',
+        kind: i === 1 ? 'neck' : 'shard',
+        size: 16,
+        landed: true,
+        hopY: 0,
+        hopVy: 0
+      });
+    }
+  }
+  seedInitialBasketScraps();
+
+  // --- Scrap Pile & Soot-Face Photo Collection Spawners ---
+  function spawnScrapsFromPop(px, py, bType, countPieces = 9) {
+    for (let i = 0; i < countPieces; i++) {
+      const landedCount = scrapPile.length;
+      // Build a tall, clearly visible colorful mountain rising up out of the basket!
+      const layer = Math.floor(landedCount / 6);
+      const spread = Math.max(24, 66 - layer * 2.2);
+      const targetX = BASKET_X + (Math.random() - 0.5) * spread * 2;
+      const mountainH = Math.min(135, layer * 7.5 + (i % 3) * 6);
+      const targetY = BASKET_Y - 6 - mountainH;
+
+      scrapPile.push({
+        x: px,
+        y: py,
+        tx: targetX,
+        ty: targetY,
+        sx: px + (Math.random() - 0.5) * 32,
+        sy: py + (Math.random() - 0.5) * 32,
+        flyT: 0,
+        flySpeed: 1.25 + (i % 4) * 0.16,
+        arcH: 150 + Math.random() * 110,
+        rot: Math.random() * Math.PI * 2,
+        color: i % 4 === 0 ? '#ff4444' : bType.color,
+        accent: bType.accent,
+        kind: i % 3 === 0 ? 'neck' : (i % 3 === 1 ? 'curl' : 'shard'),
+        size: 17 + Math.random() * 9,
+        landed: false,
+        hopVy: 0,
+        hopY: 0
+      });
+    }
+    if (scrapPile.length > 160) {
+      scrapPile.splice(0, scrapPile.length - 160);
+    }
+  }
+
+  function getShelfSlotPos(slotIdx) {
+    // Top wooden collection shelf: x = 195 .. 1105, y = 40
+    return {
+      x: 222 + slotIdx * 76,
+      y: 41
+    };
+  }
+
+  function addSootPhoto(species, isGold, fromX, fromY) {
+    const slotIdx = (successCount - 1) % MAX_SHELF_SLOTS;
+    const pos = getShelfSlotPos(slotIdx);
+    const entry = {
+      slotIdx,
+      species,
+      gold: isGold,
+      swingPhase: slotIdx * 0.7,
+      flyT: 0,
+      sx: fromX,
+      sy: fromY,
+      tx: pos.x,
+      ty: pos.y,
+      landedSoundPlayed: false
+    };
+    const existingIdx = sootPhotos.findIndex(p => p.slotIdx === slotIdx);
+    if (existingIdx >= 0) {
+      sootPhotos[existingIdx] = entry;
+    } else {
+      sootPhotos.push(entry);
+    }
+  }
+
+  function spawnPopParticles(px, py, bType, isSuccess, isMega) {
+    const count = isMega ? 38 : 28;
+    const colors = [bType.color, bType.accent, '#ff5252', '#ffe066', '#ffffff'];
+    for (let i = 0; i < count; i++) {
+      const ang = (Math.PI * 2 * i) / count + (Math.random() - 0.5) * 0.25;
+      const spd = (isMega ? 290 : 220) + Math.random() * 190;
+      particles.push({
+        x: px,
+        y: py,
+        vx: Math.cos(ang) * spd,
+        vy: Math.sin(ang) * spd - 50,
+        size: 7 + Math.random() * 8,
+        color: colors[i % colors.length],
+        life: 0,
+        maxLife: 0.75 + Math.random() * 0.35,
+        kind: isSuccess && i % 3 === 0 ? 'star' : 'confetti',
+        rot: Math.random() * Math.PI * 2,
+        vrot: (Math.random() - 0.5) * 11
+      });
+    }
+    for (let i = 0; i < 8; i++) {
+      const ang = (Math.PI * 2 * i) / 8;
+      sootClouds.push({
+        x: px + Math.cos(ang) * 28,
+        y: py + Math.sin(ang) * 20,
+        vx: Math.cos(ang) * 46,
+        vy: Math.sin(ang) * 32 - 18,
+        r: 26 + Math.random() * 18,
+        life: 0,
+        maxLife: 0.9
+      });
+    }
+  }
+
+  // --- Core Outcomes: Scare Animal + Domino Chain vs Self Pop ---
+  function triggerAnimalPop(targetAnimal) {
+    const bType = BALLOON_TYPES[balloon.typeIdx];
+    const isMega = balloon.air >= 0.84;
+    const px = targetAnimal.x;
+    const py = targetAnimal.y - 52;
+
+    successCount++;
+    // Fast stage advance so even a short 1-minute play reaches Morning -> Midday -> Sunset -> Night!
+    stageFloat += 0.46;
+
+    SFX.playPopSuccess(isMega);
+    spawnPopParticles(px, py, bType, true, isMega);
+    spawnScrapsFromPop(px, py, bType, isMega ? 12 : 9);
+    addSootPhoto(targetAnimal.species, isMega, px, py);
+
+    // Big primary shockwave
+    shockwaves.push({
+      x: px,
+      y: py,
+      r: 22,
+      maxR: isMega ? 650 : 480,
+      alpha: 1.0,
+      color: isMega ? '#ffe066' : '#ff6b6b',
+      width: 9
+    });
+
+    // Direct victim gets comical soot face & huge jump
+    targetAnimal.state = 'soot_shock';
+    targetAnimal.stateTimer = 3.2;
+    targetAnimal.jumpVy = isMega ? -490 : -420;
+    targetAnimal.nervousAmt = 0;
+
+    // Visible Domino Chain Reaction to ALL nearby animals!
+    const neighbors = animals
+      .filter(a => a !== targetAnimal)
+      .map(a => ({ a, d: Math.hypot(a.x - targetAnimal.x, a.y - targetAnimal.y) }))
+      .sort((p, q) => p.d - q.d);
+
+    let prevX = px;
+    let prevY = py;
+    neighbors.forEach((item, idx) => {
+      // Staggered domino timing (0.14s steps) so the child's eye clearly follows the chain!
+      item.a.chainDelay = 0.14 + idx * 0.14;
+      item.a.chainPower = isMega ? 1.25 : 1.05;
+      item.a.chainStep = idx + 1;
+      item.a.chainFromX = prevX;
+      item.a.chainFromY = prevY;
+      prevX = item.a.x;
+      prevY = item.a.y - 48;
+    });
+
+    balloon.respawnTimer = 1.05;
+    balloon.dragging = false;
+    balloon.attachingAnimal = null;
+    balloon.pressingAnimal = null;
+  }
+
+  function triggerSelfPop() {
+    const bType = BALLOON_TYPES[balloon.typeIdx];
+    const px = balloon.x;
+    const py = balloon.y;
+
+    SFX.playSelfPopAndLaugh(animals.length);
+    spawnPopParticles(px, py, bType, false, false);
+    spawnScrapsFromPop(px, py, bType, 7);
+
+    shockwaves.push({
+      x: px,
+      y: py,
+      r: 18,
+      maxR: 300,
+      alpha: 0.9,
+      color: '#ffa726',
+      width: 7
+    });
+
+    playerState.sootTimer = 2.6;
+    playerState.pawWave = 0;
+
+    if (successCount > 2) {
+      successCount = Math.max(0, successCount - 1);
+    }
+
+    animals.forEach((a, i) => {
+      a.state = 'laugh_point';
+      a.stateTimer = 2.5 + (i % 2) * 0.2;
+      a.chainDelay = 0;
+      a.nervousAmt = 0;
+      a.jumpVy = -180;
+    });
+
+    balloon.respawnTimer = 1.25;
+    balloon.dragging = false;
+    balloon.selfPoppingTimer = 0;
+    balloon.pressingAnimal = null;
+    balloon.attachingAnimal = null;
+  }
+
+  function pumpBalloonOnce() {
+    if (balloon.respawnTimer > 0 || balloon.attachingAnimal || balloon.selfPoppingTimer > 0) return;
+
+    const add = getPumpAmount();
+    balloon.air += add;
+    balloon.squash = -0.34;
+    balloon.dangerDwell = 0;
+    playerState.pumpSquash = 1.0;
+
+    const dangerTh = getDangerThreshold();
+    const inDanger = balloon.air >= dangerTh;
+    SFX.playPump(clamp(balloon.air, 0, 1.1), inDanger);
+
+    for (let i = 0; i < 6; i++) {
+      particles.push({
+        x: NOZZLE_X + (Math.random() - 0.5) * 40,
+        y: NOZZLE_Y - 10,
+        vx: (Math.random() - 0.5) * 95,
+        vy: -35 - Math.random() * 55,
+        size: 5 + Math.random() * 4,
+        color: '#ffffff',
+        life: 0,
+        maxLife: 0.36,
+        kind: 'puff',
+        rot: 0,
+        vrot: 0
+      });
+    }
+
+    if (balloon.air >= 1.0) {
+      balloon.air = 1.06;
+      balloon.selfPoppingTimer = 0.17;
+    }
+  }
+
+  // --- Pointer Input (Tap & Drag Only) ---
+  function toLogical(clientX, clientY) {
+    return {
+      x: (clientX - viewOffsetX) / viewScale,
+      y: (clientY - viewOffsetY) / viewScale
+    };
+  }
+
+  function findNearestAnimal(lx, ly, maxDist) {
+    let best = null;
+    let bestD = maxDist;
+    for (const a of animals) {
+      const d = Math.hypot(lx - a.x, ly - (a.y - 46));
+      if (d < bestD) {
+        bestD = d;
+        best = a;
+      }
+    }
+    return best;
+  }
+
+  canvas.addEventListener('pointerdown', (e) => {
+    e.preventDefault();
+    SFX.ensure();
+    interactedOnce = true;
+    const p = toLogical(e.clientX, e.clientY);
+
+    // 1. Tap time dial badge (top-left) -> jump to next time stage
+    if (Math.hypot(p.x - 62, p.y - 45) < 44) {
+      stageFloat = Math.floor(stageFloat) + 1;
+      SFX.playStageChime();
+      return;
+    }
+
+    // 2. Tap scrap basket in bottom-right -> cheerful rubber bounce!
+    if (p.x > 925 && p.y > 620) {
+      scrapBasketBounce = 1.0;
+      for (const s of scrapPile) {
+        if (s.landed) {
+          s.hopVy = -140 - Math.random() * 150;
+        }
+      }
+      SFX.playScrapRustle();
+      return;
+    }
+
+    // 3. Tap top photo shelf -> swing photos playfully
+    if (p.y < 88 && p.x > 140) {
+      photoShelfBounce = 1.0;
+      for (const ph of sootPhotos) {
+        ph.swingPhase += 1.4;
+      }
+      SFX.playCollectionLand();
+      return;
+    }
+
+    // 4. Tap air pump on left side of table -> pump air!
+    if (Math.hypot(p.x - PUMP_X, p.y - (PUMP_Y - 22)) < 88) {
+      pumpBalloonOnce();
+      return;
+    }
+
+    // 5. Touch Balloon (tap to inflate OR drag to push onto an animal!)
+    if (balloon.respawnTimer <= 0 && !balloon.attachingAnimal && balloon.selfPoppingTimer <= 0 && balloon.pointerId === null) {
+      const br = getBalloonRadius() + 42;
+      if (Math.hypot(p.x - balloon.x, p.y - balloon.y) <= br ||
+          (p.x > TABLE_X - 135 && p.x < TABLE_X + 135 && p.y > NOZZLE_Y - 60 && p.y < TABLE_Y + 65)) {
+        balloon.pointerId = e.pointerId;
+        balloon.downX = p.x;
+        balloon.downY = p.y;
+        balloon.movedDist = 0;
+        balloon.squash = 0.18;
+        try { canvas.setPointerCapture(e.pointerId); } catch (_) {}
+        return;
+      }
+    }
+
+    // 6. Tap any animal -> cute reactive hop
+    const tappedAnimal = findNearestAnimal(p.x, p.y, 96);
+    if (tappedAnimal && tappedAnimal.jumpY === 0) {
+      tappedAnimal.jumpVy = -190;
+      SFX.playNervousSqueak();
+    }
+  }, { passive: false });
+
+  canvas.addEventListener('pointermove', (e) => {
+    if (balloon.pointerId !== e.pointerId) return;
+    e.preventDefault();
+    if (balloon.respawnTimer > 0 || balloon.attachingAnimal || balloon.selfPoppingTimer > 0) return;
+
+    const p = toLogical(e.clientX, e.clientY);
+    const dist = Math.hypot(p.x - balloon.downX, p.y - balloon.downY);
+    balloon.movedDist = Math.max(balloon.movedDist, dist);
+
+    if (!balloon.dragging && balloon.movedDist > 22) {
+      balloon.dragging = true;
+    }
+
+    if (balloon.dragging) {
+      balloon.x = clamp(p.x, 80, W - 80);
+      balloon.y = clamp(p.y - 16, 105, H - 65);
+
+      const near = findNearestAnimal(balloon.x, balloon.y, 160);
+      if (near !== balloon.pressingAnimal) {
+        balloon.pressingAnimal = near;
+        balloon.pressTimer = 0;
+        if (near && balloon.air >= getDangerThreshold()) {
+          SFX.playNervousSqueak();
+        }
+      }
+    }
+  }, { passive: false });
+
+  function handlePointerRelease(e) {
+    if (balloon.pointerId !== e.pointerId) return;
+    e.preventDefault();
+    balloon.pointerId = null;
+
+    if (balloon.respawnTimer > 0 || balloon.attachingAnimal || balloon.selfPoppingTimer > 0) return;
+
+    if (!balloon.dragging) {
+      pumpBalloonOnce();
+      return;
+    }
+
+    balloon.dragging = false;
+    balloon.pressingAnimal = null;
+    balloon.pressTimer = 0;
+
+    // Generous hit radius so 5yo dragging near any glowing ring succeeds smoothly!
+    const target = findNearestAnimal(balloon.x, balloon.y, 175);
+    const dangerTh = getDangerThreshold();
+
+    if (target) {
+      if (balloon.air >= dangerTh) {
+        balloon.attachingAnimal = target;
+        balloon.attachTimer = 0.30;
+        SFX.playNervousSqueak();
+      } else {
+        target.boopTimer = 0.55;
+        target.jumpVy = -120;
+        balloon.air = Math.min(dangerTh - 0.03, balloon.air + 0.04);
+        SFX.playBoingBack();
+      }
+    } else {
+      SFX.playBoingBack();
+    }
+  }
+
+  canvas.addEventListener('pointerup', handlePointerRelease, { passive: false });
+  canvas.addEventListener('pointercancel', handlePointerRelease, { passive: false });
+
+  // --- Update Loop ---
+  let lastTime = performance.now();
+
+  function update(dt) {
+    globalTime += dt;
+
+    // Fast time progression (~15s per stage when idle, plus boosts on pops -> full cycle in < 1 min!)
+    stageFloat += dt / 15;
+    const newStageIdx = Math.floor(stageFloat) % 4;
+    if (newStageIdx !== currentStageIdx) {
+      currentStageIdx = newStageIdx;
+      syncAnimalsForStage(currentStageIdx);
+      if (interactedOnce) SFX.playStageChime();
+    }
+
+    scrapBasketBounce = Math.max(0, scrapBasketBounce - dt * 3.5);
+    photoShelfBounce = Math.max(0, photoShelfBounce - dt * 3.5);
+
+    // Lively Idle World Motion
+    for (const cl of clouds) {
+      cl.x += cl.v * dt;
+      if (cl.x > W + 190) cl.x = -190;
+    }
+    for (const fl of flyers) {
+      fl.x += fl.vx * dt;
+      if (fl.x > W + 90) fl.x = -90;
+    }
+    for (const pt of petals) {
+      pt.x += pt.vx * dt;
+      pt.y += pt.vy * dt;
+      pt.rot += dt * 2.2;
+      if (pt.y > 680) { pt.y = 75; pt.x = Math.random() * W; }
+      if (pt.x < -30) pt.x = W + 20;
+    }
+    for (const fd of fountainDrops) {
+      fd.t = (fd.t + dt * 0.95) % 1;
+    }
+    for (const pk of popcornKernels) {
+      pk.phase += dt * 6.2;
+      pk.y = -Math.abs(Math.sin(pk.phase)) * 24;
+    }
+    for (const fb of floatingBgBalloons) {
+      fb.y += fb.vy * dt;
+      if (fb.y < -60) {
+        fb.y = 370;
+        fb.x = 130 + Math.random() * (W - 260);
+      }
+    }
+
+    // Night & Sunset lively fireworks
+    if ((currentStageIdx === 3 || currentStageIdx === 2) && Math.random() < dt * (currentStageIdx === 3 ? 1.1 : 0.35)) {
+      const fx = 150 + Math.random() * (W - 300);
+      const fy = 115 + Math.random() * 115;
+      const fwColors = ['#ff80ab', '#80d8ff', '#ffd54f', '#b9f6ca', '#ea80fc'];
+      fireworks.push({
+        x: fx,
+        y: fy,
+        t: 0,
+        color: fwColors[Math.floor(Math.random() * fwColors.length)]
+      });
+    }
+    for (let i = fireworks.length - 1; i >= 0; i--) {
+      fireworks[i].t += dt;
+      if (fireworks[i].t > 1.3) fireworks.splice(i, 1);
+    }
+
+    if (playerState.sootTimer > 0) {
+      playerState.sootTimer = Math.max(0, playerState.sootTimer - dt);
+      playerState.pawWave += dt * 15;
+    }
+    playerState.pumpSquash = Math.max(0, playerState.pumpSquash - dt * 4.5);
+
+    // Balloon Physics
+    const dangerTh = getDangerThreshold();
+    const inDanger = balloon.air >= dangerTh && balloon.respawnTimer <= 0;
+
+    if (balloon.respawnTimer > 0) {
+      balloon.respawnTimer -= dt;
+      if (balloon.respawnTimer <= 0) {
+        spawnFreshBalloon(false);
+      }
+    } else if (balloon.selfPoppingTimer > 0) {
+      balloon.selfPoppingTimer -= dt;
+      balloon.squash = Math.sin(globalTime * 55) * 0.2;
+      if (balloon.selfPoppingTimer <= 0) {
+        triggerSelfPop();
+      }
+    } else if (balloon.attachingAnimal) {
+      const a = balloon.attachingAnimal;
+      balloon.x = lerp(balloon.x, a.x, clamp(dt * 19, 0, 1));
+      balloon.y = lerp(balloon.y, a.y - 54, clamp(dt * 19, 0, 1));
+      a.nervousAmt = 1;
+      balloon.attachTimer -= dt;
+      if (balloon.attachTimer <= 0) {
+        triggerAnimalPop(a);
+      }
+    } else {
+      balloon.squash = lerp(balloon.squash, 0, clamp(dt * 10, 0, 1));
+
+      if (!balloon.dragging) {
+        const idleSwayX = Math.sin(globalTime * 2.5) * (8 + balloon.air * 8);
+        const idleBobY = Math.cos(globalTime * 3.4) * 5;
+        const targetX = NOZZLE_X + idleSwayX;
+        const targetY = NOZZLE_Y - (52 + balloon.air * 74) + idleBobY;
+        balloon.x = lerp(balloon.x, targetX, clamp(dt * 11, 0, 1));
+        balloon.y = lerp(balloon.y, targetY, clamp(dt * 11, 0, 1));
+      } else if (balloon.pressingAnimal && inDanger) {
+        balloon.pressTimer += dt;
+        if (balloon.pressTimer >= 0.36) {
+          const hitA = balloon.pressingAnimal;
+          balloon.dragging = false;
+          balloon.pointerId = null;
+          balloon.pressingAnimal = null;
+          triggerAnimalPop(hitA);
+        }
+      }
+
+      if (inDanger) {
+        const dangerRatio = clamp((balloon.air - dangerTh) / (1 - dangerTh), 0, 1);
+        balloon.creakCooldown -= dt;
+        if (balloon.creakCooldown <= 0) {
+          SFX.playCreak(dangerRatio);
+          balloon.creakCooldown = lerp(0.72, 0.26, dangerRatio);
+        }
+        if (balloon.air >= 0.87) {
+          balloon.dangerDwell += dt * (balloon.dragging ? 0.22 : 1.0);
+          if (balloon.dangerDwell > 4.6) {
+            balloon.selfPoppingTimer = 0.16;
+          }
+        }
+      }
+    }
+
+    // Update Rival Animals (with rich autonomous idle animations & domino chain jumps!)
+    for (const a of animals) {
+      a.x = lerp(a.x, a.targetX, clamp(dt * 5.5, 0, 1));
+      a.y = lerp(a.y, a.targetY, clamp(dt * 5.5, 0, 1));
+      a.enterScale = Math.min(1, a.enterScale + dt * 3.0);
+      a.bobPhase += dt * 3.1;
+
+      a.blinkTimer -= dt;
+      if (a.blinkTimer < -0.14) {
+        a.blinkTimer = 1.8 + Math.random() * 2.5;
+      }
+
+      // Autonomous fidgeting even when player doesn't touch screen!
+      if (a.state === 'idle' && a.nervousAmt < 0.2) {
+        if (a.idleActDur > 0) {
+          a.idleActDur -= dt;
+          if (a.idleActDur <= 0) a.idleActType = 0;
+        } else {
+          a.idleActTimer -= dt;
+          if (a.idleActTimer <= 0) {
+            a.idleActTimer = 2.2 + Math.random() * 3.2;
+            a.idleActType = 1 + Math.floor(Math.random() * 3);
+            a.idleActDur = 1.1;
+            if (a.idleActType === 2 && a.jumpY === 0) {
+              a.jumpVy = -135; // Playful little idle hop!
+            }
+          }
+        }
+      } else {
+        a.idleActType = 0;
+        a.idleActDur = 0;
+      }
+
+      if (a.boopTimer > 0) a.boopTimer = Math.max(0, a.boopTimer - dt);
+
+      // Delayed Domino Chain Reaction Jump + Visible Chain Arc + Ring!
+      if (a.chainDelay > 0) {
+        a.chainDelay -= dt;
+        if (a.chainDelay <= 0) {
+          if (a.state !== 'soot_shock') {
+            a.state = 'chain_jump';
+            a.stateTimer = 1.65;
+          }
+          a.jumpVy = -370 * (a.chainPower || 1);
+          SFX.playChainHop(a.chainStep || 1);
+
+          // Spawn visible chain wave connecting from previous animal & burst ring on this animal!
+          chainArcs.push({
+            x1: a.chainFromX,
+            y1: a.chainFromY,
+            x2: a.x,
+            y2: a.y - 54,
+            t: 0,
+            maxT: 0.48,
+            color: '#ffe047'
+          });
+          shockwaves.push({
+            x: a.x,
+            y: a.y - 54,
+            r: 14,
+            maxR: 155,
+            alpha: 0.95,
+            color: '#ffd54f',
+            width: 5.5
+          });
+          for (let k = 0; k < 5; k++) {
+            const ang = (Math.PI * 2 * k) / 5;
+            particles.push({
+              x: a.x,
+              y: a.y - 75,
+              vx: Math.cos(ang) * 130,
+              vy: Math.sin(ang) * 110 - 60,
+              size: 8,
+              color: '#ffe066',
+              life: 0,
+              maxLife: 0.5,
+              kind: 'star',
+              rot: 0,
+              vrot: 6
+            });
+          }
+        }
+      }
+
+      // Vertical hop physics
+      if (a.jumpY < 0 || a.jumpVy !== 0) {
+        a.jumpY += a.jumpVy * dt;
+        a.jumpVy += 1020 * dt;
+        if (a.jumpY >= 0) {
+          a.jumpY = 0;
+          a.jumpVy = 0;
+        }
+      }
+
+      if (a.stateTimer > 0) {
+        a.stateTimer -= dt;
+        if (a.stateTimer <= 0) {
+          a.state = 'idle';
+        }
+      }
+
+      // Nervous reaction when balloon is red or dragged close
+      let wantNervous = 0;
+      if (balloon.respawnTimer <= 0 && a.state === 'idle') {
+        const d = Math.hypot(balloon.x - a.x, balloon.y - (a.y - 48));
+        if (inDanger) {
+          wantNervous = balloon.dragging ? clamp(1.4 - d / 270, 0.3, 1) : 0.45;
+        } else if (balloon.dragging && d < 170) {
+          wantNervous = 0.2;
+        }
+      }
+      a.nervousAmt = lerp(a.nervousAmt, wantNervous, clamp(dt * 9, 0, 1));
+    }
+
+    // Update Soot Photos flying into Top Collection Shelf
+    for (const ph of sootPhotos) {
+      if (ph.flyT < 1) {
+        ph.flyT = Math.min(1, ph.flyT + dt * 1.65);
+        if (ph.flyT >= 1 && !ph.landedSoundPlayed) {
+          ph.landedSoundPlayed = true;
+          photoShelfBounce = 1.0;
+          SFX.playCollectionLand();
+        }
+      }
+      ph.swingPhase += dt * 2.5;
+    }
+
+    // Update Scrap Pile pieces flying into Bottom-Right Basket
+    for (const sc of scrapPile) {
+      if (!sc.landed) {
+        sc.flyT = Math.min(1, sc.flyT + dt * (sc.flySpeed || 1.4));
+        const u = sc.flyT;
+        sc.x = lerp(sc.sx, sc.tx, u);
+        sc.y = lerp(sc.sy, sc.ty, u) - Math.sin(u * Math.PI) * sc.arcH;
+        sc.rot += dt * 6;
+        if (sc.flyT >= 1) {
+          sc.landed = true;
+          scrapBasketBounce = Math.min(1, scrapBasketBounce + 0.35);
+        }
+      } else if (sc.hopY < 0 || sc.hopVy !== 0) {
+        sc.hopY += sc.hopVy * dt;
+        sc.hopVy += 720 * dt;
+        sc.rot += dt * 5;
+        if (sc.hopY >= 0) {
+          sc.hopY = 0;
+          sc.hopVy = 0;
+        }
+      }
+    }
+
+    // Update Chain Arcs, Shockwaves, Particles & Soot Clouds
+    for (let i = chainArcs.length - 1; i >= 0; i--) {
+      chainArcs[i].t += dt;
+      if (chainArcs[i].t >= chainArcs[i].maxT) chainArcs.splice(i, 1);
+    }
+    for (let i = shockwaves.length - 1; i >= 0; i--) {
+      const sw = shockwaves[i];
+      sw.r += (sw.maxR - sw.r) * clamp(dt * 7.5, 0, 1) + 120 * dt;
+      sw.alpha -= dt * 1.65;
+      if (sw.alpha <= 0) shockwaves.splice(i, 1);
+    }
+    for (let i = particles.length - 1; i >= 0; i--) {
+      const pt = particles[i];
+      pt.life += dt;
+      pt.x += pt.vx * dt;
+      pt.y += pt.vy * dt;
+      pt.vy += 400 * dt;
+      pt.rot += pt.vrot * dt;
+      if (pt.life >= pt.maxLife) particles.splice(i, 1);
+    }
+    for (let i = sootClouds.length - 1; i >= 0; i--) {
+      const sc = sootClouds[i];
+      sc.life += dt;
+      sc.x += sc.vx * dt;
+      sc.y += sc.vy * dt;
+      sc.r += dt * 20;
+      if (sc.life >= sc.maxLife) sootClouds.splice(i, 1);
+    }
+  }
+
+  // --- Rendering Functions ---
+  function getBlendedPalette() {
+    const idxA = Math.floor(stageFloat) % 4;
+    const idxB = (idxA + 1) % 4;
+    const frac = stageFloat - Math.floor(stageFloat);
+    const blend = frac < 0.72 ? 0 : (frac - 0.72) / 0.28;
+    const A = STAGES[idxA];
+    const B = STAGES[idxB];
+    return {
+      idxA,
+      blend,
+      skyTop: lerpColor(A.skyTop, B.skyTop, blend),
+      skyBot: lerpColor(A.skyBot, B.skyBot, blend),
+      hillBack: lerpColor(A.hillBack, B.hillBack, blend),
+      hillFront: lerpColor(A.hillFront, B.hillFront, blend),
+      rugOuter: lerpColor(A.rugOuter, B.rugOuter, blend),
+      rugInner: lerpColor(A.rugInner, B.rugInner, blend),
+      rugBorder: lerpColor(A.rugBorder, B.rugBorder, blend),
+      nightAmt: idxA === 3 ? (1 - blend) : (idxB === 3 ? blend : 0),
+      sunsetAmt: idxA === 2 ? (1 - blend) : (idxB === 2 ? blend : 0),
+      festivalAmt: (idxA >= 1 ? 1 : blend)
+    };
+  }
+
+  function drawSkyAndGround(pal) {
+    // Full-bleed sky
+    const skyGrad = ctx.createLinearGradient(0, 0, 0, 390);
+    skyGrad.addColorStop(0, pal.skyTop);
+    skyGrad.addColorStop(1, pal.skyBot);
+    ctx.fillStyle = skyGrad;
+    ctx.fillRect(-500, -350, W + 1000, 750);
+
+    // Twinkling stars
+    const starAlpha = clamp(pal.nightAmt + pal.sunsetAmt * 0.3, 0, 1);
+    if (starAlpha > 0.02) {
+      for (const st of stars) {
+        const tw = 0.5 + 0.5 * Math.sin(globalTime * 3.8 + st.phase);
+        ctx.fillStyle = `rgba(255,252,220,${(starAlpha * tw).toFixed(3)})`;
+        ctx.beginPath();
+        ctx.arc(st.x, st.y, st.r, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+
+    // Sun / Sunset Sun / Crescent Moon
+    if (pal.nightAmt < 0.85) {
+      const sunY = lerp(135, 250, pal.sunsetAmt);
+      const sunX = lerp(955, 875, pal.sunsetAmt);
+      const sunCol = pal.sunsetAmt > 0.4 ? '#ff7043' : '#fff176';
+      ctx.save();
+      ctx.globalAlpha = 1 - pal.nightAmt;
+      ctx.fillStyle = 'rgba(255,235,130,0.28)';
+      ctx.beginPath();
+      ctx.arc(sunX, sunY, 58 + Math.sin(globalTime * 2.5) * 4, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = sunCol;
+      ctx.beginPath();
+      ctx.arc(sunX, sunY, 36, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+    }
+    if (pal.nightAmt > 0.15) {
+      ctx.save();
+      ctx.globalAlpha = pal.nightAmt;
+      ctx.fillStyle = '#fff59d';
+      ctx.beginPath();
+      ctx.arc(980, 136, 32, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = pal.skyTop;
+      ctx.beginPath();
+      ctx.arc(993, 127, 27, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+    }
+
+    // Fireworks
+    for (const fw of fireworks) {
+      const p = fw.t / 1.3;
+      const rad = 14 + p * 74;
+      ctx.save();
+      ctx.globalAlpha = (1 - p) * 0.9;
+      ctx.fillStyle = fw.color;
+      for (let k = 0; k < 12; k++) {
+        const a = (Math.PI * 2 * k) / 12;
+        ctx.beginPath();
+        ctx.arc(fw.x + Math.cos(a) * rad, fw.y + Math.sin(a) * rad, 3.6, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.restore();
+    }
+
+    // Floating background festival balloons rising gently in the sky
+    for (const fb of floatingBgBalloons) {
+      const bx = fb.x + Math.sin(globalTime * 1.6 + fb.sway) * 18;
+      ctx.strokeStyle = 'rgba(255,255,255,0.5)';
+      ctx.lineWidth = 1.4;
+      ctx.beginPath();
+      ctx.moveTo(bx, fb.y + 14);
+      ctx.lineTo(bx - 3, fb.y + 32);
+      ctx.stroke();
+      ctx.fillStyle = fb.col;
+      ctx.beginPath();
+      safeEllipse(ctx, bx, fb.y, 11, 14);
+      ctx.fill();
+    }
+
+    // Drifting fluffy clouds
+    ctx.save();
+    ctx.globalAlpha = lerp(0.92, 0.28, pal.nightAmt);
+    ctx.fillStyle = pal.sunsetAmt > 0.4 ? '#ffd1b3' : '#ffffff';
+    for (const cl of clouds) {
+      ctx.beginPath();
+      ctx.arc(cl.x, cl.y, 26 * cl.s, 0, Math.PI * 2);
+      ctx.arc(cl.x + 25 * cl.s, cl.y - 8 * cl.s, 33 * cl.s, 0, Math.PI * 2);
+      ctx.arc(cl.x + 54 * cl.s, cl.y, 25 * cl.s, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.restore();
+
+    // Birds & Sunset Dragonflies
+    if (pal.nightAmt < 0.75) {
+      for (const fl of flyers) {
+        const wy = fl.y + Math.sin(globalTime * 4.5 + fl.phase) * 9;
+        if (pal.sunsetAmt > 0.45) {
+          ctx.strokeStyle = '#d84315';
+          ctx.lineWidth = 2.6;
+          ctx.beginPath();
+          ctx.moveTo(fl.x - 10, wy);
+          ctx.lineTo(fl.x + 8, wy);
+          ctx.stroke();
+          ctx.fillStyle = 'rgba(255,245,220,0.8)';
+          ctx.beginPath();
+          safeEllipse(ctx, fl.x, wy - 4, 8, 2.8, -0.3);
+          ctx.fill();
+        } else {
+          const wing = Math.sin(globalTime * 10 + fl.phase) * 6;
+          ctx.strokeStyle = '#4f6d87';
+          ctx.lineWidth = 2.5;
+          ctx.beginPath();
+          ctx.moveTo(fl.x - 10, wy + wing);
+          ctx.quadraticCurveTo(fl.x - 4, wy - 5, fl.x, wy);
+          ctx.quadraticCurveTo(fl.x + 4, wy - 5, fl.x + 10, wy + wing);
+          ctx.stroke();
+        }
+      }
+    }
+
+    // Lush rolling green meadow hills (fills ground warmly instead of a giant empty beige oval!)
+    ctx.fillStyle = pal.hillBack;
+    ctx.beginPath();
+    ctx.moveTo(-500, 395);
+    ctx.quadraticCurveTo(260, 295, 660, 355);
+    ctx.quadraticCurveTo(1020, 300, W + 500, 390);
+    ctx.lineTo(W + 500, H + 350);
+    ctx.lineTo(-500, H + 350);
+    ctx.closePath();
+    ctx.fill();
+
+    ctx.fillStyle = pal.hillFront;
+    ctx.beginPath();
+    ctx.moveTo(-500, 412);
+    ctx.quadraticCurveTo(360, 348, 790, 378);
+    ctx.quadraticCurveTo(1090, 348, W + 500, 408);
+    ctx.lineTo(W + 500, H + 350);
+    ctx.lineTo(-500, H + 350);
+    ctx.closePath();
+    ctx.fill();
+
+    // Cute Meadow Clover & Flower Tufts around lawn
+    const flowerSpots = [
+      [115, 480], [160, 620], [95, 715], [240, 745],
+      [920, 455], [1065, 535], [1110, 445], [855, 740]
+    ];
+    flowerSpots.forEach(([fx, fy], idx) => {
+      const sway = Math.sin(globalTime * 2.8 + idx) * 2.5;
+      ctx.fillStyle = pal.nightAmt > 0.4 ? '#2e6b5e' : '#4bae4f';
+      ctx.beginPath();
+      safeEllipse(ctx, fx, fy + 4, 14, 5);
+      ctx.fill();
+      ctx.fillStyle = idx % 2 === 0 ? '#fff59d' : '#ff80ab';
+      ctx.beginPath();
+      ctx.arc(fx + sway, fy, 4.5, 0, Math.PI * 2);
+      ctx.fill();
+    });
+
+    // Cozy Patterned Picnic Stage Rug right under the tightly gathered animals & player table!
+    const rx = TABLE_X;
+    const ry = 575;
+    ctx.fillStyle = pal.rugBorder;
+    ctx.beginPath();
+    safeEllipse(ctx, rx, ry, 410, 175);
+    ctx.fill();
+
+    ctx.fillStyle = pal.rugOuter;
+    ctx.beginPath();
+    safeEllipse(ctx, rx, ry, 392, 163);
+    ctx.fill();
+
+    // Scalloped decorative dots around rug rim
+    ctx.fillStyle = '#ffffff';
+    for (let i = 0; i < 24; i++) {
+      const a = (Math.PI * 2 * i) / 24;
+      ctx.beginPath();
+      ctx.arc(rx + Math.cos(a) * 372, ry + Math.sin(a) * 151, 5.5, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    ctx.fillStyle = pal.rugInner;
+    ctx.beginPath();
+    safeEllipse(ctx, rx, ry + 6, 295, 118);
+    ctx.fill();
+
+    // Cute sun/flower motif woven into center of picnic rug
+    ctx.fillStyle = pal.rugOuter;
+    for (let p = 0; p < 8; p++) {
+      const a = (Math.PI * 2 * p) / 8 + globalTime * 0.08;
+      ctx.beginPath();
+      safeEllipse(ctx, rx + Math.cos(a) * 52, ry - 8 + Math.sin(a) * 22, 22, 11, a);
+      ctx.fill();
+    }
+    ctx.fillStyle = pal.rugBorder;
+    ctx.beginPath();
+    safeEllipse(ctx, rx, ry - 8, 28, 13);
+    ctx.fill();
+  }
+
+  function drawTreesAndDecorationsBack(pal) {
+    // Swaying Park Trees
+    [62, 1118].forEach((tx, idx) => {
+      const sway = Math.sin(globalTime * 2.1 + idx) * 6;
+      ctx.fillStyle = '#8d5b3c';
+      rRect(ctx, tx - 16, 255, 32, 135, 8);
+      ctx.fill();
+
+      ctx.fillStyle = pal.nightAmt > 0.5 ? '#2e5c55' : (pal.sunsetAmt > 0.4 ? '#8fb359' : '#5ec462');
+      ctx.beginPath();
+      ctx.arc(tx + sway, 232, 52, 0, Math.PI * 2);
+      ctx.arc(tx - 34 + sway, 255, 38, 0, Math.PI * 2);
+      ctx.arc(tx + 34 + sway, 255, 38, 0, Math.PI * 2);
+      ctx.fill();
+    });
+
+    // Bunting Triangle Flags & Night Fairy Lights
+    ctx.strokeStyle = '#7a6248';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(85, 208);
+    ctx.quadraticCurveTo(340, 258, 590, 218);
+    ctx.quadraticCurveTo(840, 258, 1095, 208);
+    ctx.stroke();
+
+    const flagCols = ['#ff6b6b', '#ffd93d', '#4dd0e1', '#95e1d3', '#ff9ff3'];
+    for (let i = 0; i <= 16; i++) {
+      const u = i / 16;
+      const fx = lerp(95, 1085, u);
+      const sag = u < 0.5
+        ? Math.sin(u * 2 * Math.PI) * 24
+        : Math.sin((u - 0.5) * 2 * Math.PI) * 24;
+      const fy = 210 + sag + Math.sin(globalTime * 3 + i) * 2;
+
+      ctx.fillStyle = flagCols[i % flagCols.length];
+      ctx.beginPath();
+      ctx.moveTo(fx - 11, fy);
+      ctx.lineTo(fx + 11, fy);
+      ctx.lineTo(fx, fy + 21);
+      ctx.closePath();
+      ctx.fill();
+
+      if (pal.nightAmt > 0.1 || pal.sunsetAmt > 0.3) {
+        const glowA = clamp(pal.nightAmt + pal.sunsetAmt * 0.55, 0, 1);
+        ctx.fillStyle = `rgba(255,244,180,${(0.38 * glowA).toFixed(2)})`;
+        ctx.beginPath();
+        ctx.arc(fx, fy + 2, 11, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = '#fff9c4';
+        ctx.beginPath();
+        ctx.arc(fx, fy + 2, 4.2, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+
+    // Swinging Festival Lanterns
+    if (pal.festivalAmt > 0.05) {
+      ctx.save();
+      ctx.globalAlpha = pal.festivalAmt;
+      for (let i = 0; i < 8; i++) {
+        const lx = 185 + i * 116 + Math.sin(globalTime * 2.8 + i) * 4;
+        const ly = 250 + Math.cos(globalTime * 2.4 + i) * 3;
+        if (pal.nightAmt > 0.1 || pal.sunsetAmt > 0.3) {
+          ctx.fillStyle = 'rgba(255,160,80,0.32)';
+          ctx.beginPath();
+          ctx.arc(lx, ly + 10, 24, 0, Math.PI * 2);
+          ctx.fill();
+        }
+        ctx.fillStyle = i % 2 === 0 ? '#ff5252' : '#fff8e1';
+        ctx.beginPath();
+        safeEllipse(ctx, lx, ly + 10, 11, 14);
+        ctx.fill();
+        ctx.fillStyle = '#3e2723';
+        ctx.fillRect(lx - 6, ly - 5, 12, 3);
+        ctx.fillRect(lx - 5, ly + 23, 10, 3);
+      }
+      ctx.restore();
+    }
+  }
+
+  function drawStallsAndFurniture(pal) {
+    // 1. Clock Tower
+    ctx.fillStyle = '#d7ccc8';
+    rRect(ctx, 562, 220, 56, 145, 6);
+    ctx.fill();
+    ctx.fillStyle = '#ef5350';
+    ctx.beginPath();
+    ctx.moveTo(554, 223);
+    ctx.lineTo(590, 182);
+    ctx.lineTo(626, 223);
+    ctx.closePath();
+    ctx.fill();
+    ctx.fillStyle = pal.nightAmt > 0.3 ? '#fff9c4' : '#ffffff';
+    ctx.beginPath();
+    ctx.arc(590, 250, 19, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.strokeStyle = '#6d4c41';
+    ctx.lineWidth = 2.5;
+    ctx.stroke();
+    const handA = stageFloat * Math.PI * 0.5;
+    ctx.beginPath();
+    ctx.moveTo(590, 250);
+    ctx.lineTo(590 + Math.cos(handA - Math.PI / 2) * 11, 250 + Math.sin(handA - Math.PI / 2) * 11);
+    ctx.moveTo(590, 250);
+    ctx.lineTo(590 + Math.cos(globalTime * 1.4) * 14, 250 + Math.sin(globalTime * 1.4) * 14);
+    ctx.stroke();
+
+    // 2. Bubbling Stone Fountain
+    const fx = 285, fy = 352;
+    ctx.fillStyle = '#b0bec5';
+    safeEllipse(ctx, fx, fy + 10, 56, 16);
+    ctx.fill();
+    rRect(ctx, fx - 52, fy - 4, 104, 16, 6);
+    ctx.fill();
+    rRect(ctx, fx - 12, fy - 34, 24, 32, 4);
+    ctx.fill();
+    ctx.fillStyle = pal.nightAmt > 0.3 ? '#80deea' : '#4fc3f7';
+    ctx.beginPath();
+    safeEllipse(ctx, fx, fy, 46, 10);
+    ctx.fill();
+    for (const fd of fountainDrops) {
+      const t = fd.t;
+      const wx = fx + fd.side * (t * 38 * fd.arc);
+      const wy = (fy - 36) - Math.sin(t * Math.PI) * 32 + t * t * 34;
+      ctx.fillStyle = pal.nightAmt > 0.3 ? '#e0f7fa' : '#b3e5fc';
+      ctx.beginPath();
+      ctx.arc(wx, wy, 3.5, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    // 3 & 4. Park Benches + Swaying Balloon Bunches
+    [150, 1030].forEach((bx, idx) => {
+      const by = 362;
+      ctx.fillStyle = '#8d6e63';
+      ctx.fillRect(bx - 34, by - 16, 68, 7);
+      ctx.fillRect(bx - 34, by - 6, 68, 6);
+      ctx.fillStyle = '#5d4037';
+      ctx.fillRect(bx - 28, by, 6, 14);
+      ctx.fillRect(bx + 22, by, 6, 14);
+
+      const sway = Math.sin(globalTime * 2.6 + idx) * 6;
+      const bCols = idx === 0 ? ['#ff80ab', '#80d8ff', '#ffd54f'] : ['#a7ffeb', '#ffab91', '#ce93d8'];
+      bCols.forEach((col, k) => {
+        const ox = (k - 1) * 12 + sway;
+        const oy = -44 - (k === 1 ? 8 : 0);
+        ctx.strokeStyle = 'rgba(255,255,255,0.75)';
+        ctx.lineWidth = 1.3;
+        ctx.beginPath();
+        ctx.moveTo(bx + 28, by - 14);
+        ctx.lineTo(bx + 28 + ox, by + oy);
+        ctx.stroke();
+        ctx.fillStyle = col;
+        ctx.beginPath();
+        safeEllipse(ctx, bx + 28 + ox, by + oy, 9.5, 11.5);
+        ctx.fill();
+      });
+    });
+
+    // Streetlamps & Flowerbeds
+    [215, 965].forEach((lx) => {
+      const ly = 368;
+      ctx.fillStyle = '#37474f';
+      ctx.fillRect(lx - 3, ly - 86, 6, 86);
+      if (pal.nightAmt > 0.1 || pal.sunsetAmt > 0.3) {
+        ctx.fillStyle = 'rgba(255,238,150,0.36)';
+        ctx.beginPath();
+        ctx.arc(lx, ly - 92, 30, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.fillStyle = (pal.nightAmt > 0.1 || pal.sunsetAmt > 0.3) ? '#fff59d' : '#cfd8dc';
+      ctx.beginPath();
+      ctx.arc(lx, ly - 92, 11, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.fillStyle = '#a1887f';
+      rRect(ctx, lx - 24, ly - 8, 48, 12, 4);
+      ctx.fill();
+      const tCols = ['#ff5252', '#ffd740', '#ff80ab'];
+      for (let t = -1; t <= 1; t++) {
+        ctx.fillStyle = '#4caf50';
+        ctx.fillRect(lx + t * 13 - 1, ly - 18, 2, 10);
+        ctx.fillStyle = tCols[t + 1];
+        ctx.beginPath();
+        ctx.arc(lx + t * 13, ly - 20, 5.5, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    });
+
+    // Garden Bollard Lights
+    [355, 825].forEach((gx) => {
+      ctx.fillStyle = '#546e7a';
+      rRect(ctx, gx - 5, 362, 10, 18, 3);
+      ctx.fill();
+      ctx.fillStyle = pal.nightAmt > 0.2 ? '#84ffff' : '#e0f7fa';
+      ctx.beginPath();
+      ctx.arc(gx, 360, 6, 0, Math.PI * 2);
+      ctx.fill();
+    });
+
+    // 5. Fast-Spinning Pinwheel Stand
+    const pwx = 498, pwy = 362;
+    ctx.fillStyle = '#a1887f';
+    rRect(ctx, pwx - 16, pwy - 28, 32, 34, 4);
+    ctx.fill();
+    [-11, 0, 11].forEach((ox, i) => {
+      const py = pwy - 42 - (i === 1 ? 8 : 0);
+      ctx.strokeStyle = '#eee';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.moveTo(pwx + ox, pwy - 26);
+      ctx.lineTo(pwx + ox, py);
+      ctx.stroke();
+      ctx.save();
+      ctx.translate(pwx + ox, py);
+      ctx.rotate(globalTime * 4.5 + i);
+      const cols = ['#ff5252', '#40c4ff', '#ffd740', '#69f0ae'];
+      for (let b = 0; b < 4; b++) {
+        ctx.rotate(Math.PI * 0.5);
+        ctx.fillStyle = cols[b];
+        ctx.beginPath();
+        ctx.moveTo(0, 0);
+        ctx.lineTo(9, -3.5);
+        ctx.lineTo(9, 3.5);
+        ctx.closePath();
+        ctx.fill();
+      }
+      ctx.restore();
+    });
+
+    // 6, 7, 8. Midday Festival Stalls (Shaved Ice, Cotton Candy, Water Yo-Yo)
+    if (currentStageIdx >= 1 || pal.festivalAmt > 0.05) {
+      ctx.save();
+      ctx.globalAlpha = clamp(pal.festivalAmt, 0, 1);
+
+      const sx = 415, sy = 356;
+      ctx.fillStyle = '#ffb74d';
+      rRect(ctx, sx - 38, sy - 26, 76, 34, 4);
+      ctx.fill();
+      ctx.fillStyle = '#8d6e63';
+      ctx.fillRect(sx - 34, sy - 66, 5, 42);
+      ctx.fillRect(sx + 29, sy - 66, 5, 42);
+      for (let k = 0; k < 5; k++) {
+        ctx.fillStyle = k % 2 === 0 ? '#ef5350' : '#ffffff';
+        ctx.fillRect(sx - 40 + k * 16, sy - 74, 16, 13);
+      }
+      const wave = Math.sin(globalTime * 4.5) * 4;
+      ctx.fillStyle = '#e1f5fe';
+      rRect(ctx, sx + 36, sy - 58 + wave * 0.4, 22, 30, 3);
+      ctx.fill();
+      ctx.fillStyle = '#29b6f6';
+      ctx.beginPath();
+      ctx.moveTo(sx + 41, sy - 41);
+      ctx.lineTo(sx + 53, sy - 41);
+      ctx.lineTo(sx + 49, sy - 33);
+      ctx.lineTo(sx + 45, sy - 33);
+      ctx.closePath();
+      ctx.fill();
+      ctx.fillStyle = '#ff5252';
+      ctx.beginPath();
+      ctx.arc(sx + 47, sy - 44, 6, Math.PI, 0);
+      ctx.fill();
+
+      const cx = 748, cy = 356;
+      ctx.fillStyle = '#f8bbd0';
+      rRect(ctx, cx - 36, cy - 26, 72, 32, 6);
+      ctx.fill();
+      ctx.strokeStyle = '#ad1457';
+      ctx.lineWidth = 3;
+      ctx.beginPath();
+      ctx.arc(cx - 22, cy + 8, 9, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.arc(cx + 22, cy + 8, 9, 0, Math.PI * 2);
+      ctx.stroke();
+      ['#ff80ab', '#80d8ff', '#fff59d'].forEach((cc, idx) => {
+        const px = cx - 18 + idx * 18;
+        ctx.strokeStyle = '#fff';
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.moveTo(px, cy - 26);
+        ctx.lineTo(px, cy - 42);
+        ctx.stroke();
+        ctx.fillStyle = cc;
+        ctx.beginPath();
+        ctx.arc(px, cy - 47 + Math.sin(globalTime * 3 + idx) * 2, 10, 0, Math.PI * 2);
+        ctx.fill();
+      });
+
+      const yx = 668, yy = 366;
+      ctx.fillStyle = '#4fc3f7';
+      safeEllipse(ctx, yx, yy, 28, 10);
+      ctx.fill();
+      ctx.strokeStyle = '#0288d1';
+      ctx.lineWidth = 3;
+      ctx.stroke();
+      ['#ff5252', '#ffd740', '#69f0ae', '#ff80ab'].forEach((yc, i) => {
+        ctx.fillStyle = yc;
+        ctx.beginPath();
+        ctx.arc(yx - 14 + i * 9, yy - 1 + Math.sin(globalTime * 4 + i) * 2, 4.5, 0, Math.PI * 2);
+        ctx.fill();
+      });
+      ctx.restore();
+    }
+
+    // 9 & 10. Sunset/Night Stalls (Candy Apple & Popping Popcorn Cart)
+    if (currentStageIdx >= 2) {
+      const ax = 878, ay = 358;
+      ctx.fillStyle = '#d32f2f';
+      rRect(ctx, ax - 34, ay - 24, 68, 30, 5);
+      ctx.fill();
+      ctx.fillStyle = '#ffe082';
+      ctx.fillRect(ax - 36, ay - 62, 72, 11);
+      ctx.fillStyle = '#6d4c41';
+      ctx.fillRect(ax - 30, ay - 51, 4, 28);
+      ctx.fillRect(ax + 26, ay - 51, 4, 28);
+      for (let i = -1; i <= 1; i++) {
+        ctx.strokeStyle = '#ffe0b2';
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.moveTo(ax + i * 16, ay - 24);
+        ctx.lineTo(ax + i * 16, ay - 36);
+        ctx.stroke();
+        ctx.fillStyle = '#ff1744';
+        ctx.beginPath();
+        ctx.arc(ax + i * 16, ay - 39, 6.5, 0, Math.PI * 2);
+        ctx.fill();
+      }
+
+      const px = 98, py = 368;
+      ctx.fillStyle = '#ff7043';
+      rRect(ctx, px - 28, py - 24, 56, 28, 4);
+      ctx.fill();
+      ctx.fillStyle = 'rgba(255,248,225,0.55)';
+      rRect(ctx, px - 24, py - 54, 48, 30, 3);
+      ctx.fill();
+      ctx.fillStyle = '#e53935';
+      rRect(ctx, px - 27, py - 62, 54, 9, 3);
+      ctx.fill();
+      for (const pk of popcornKernels) {
+        ctx.fillStyle = '#fff59d';
+        ctx.beginPath();
+        ctx.arc(px + pk.x, py - 28 + pk.y, 4.2, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+
+    // Fluttering Butterflies / Fireflies at Night!
+    for (const bf of butterflies) {
+      const bx = bf.baseX + Math.sin(globalTime * bf.speed + bf.phase) * 45;
+      const by = bf.baseY + Math.cos(globalTime * bf.speed * 1.4 + bf.phase) * 22;
+      if (pal.nightAmt > 0.45) {
+        // Glowing fireflies at night!
+        const glow = 0.5 + 0.5 * Math.sin(globalTime * 5 + bf.phase);
+        ctx.fillStyle = `rgba(210,255,120,${(0.35 * glow).toFixed(2)})`;
+        ctx.beginPath();
+        ctx.arc(bx, by, 11, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = '#eeff41';
+        ctx.beginPath();
+        ctx.arc(bx, by, 3.8, 0, Math.PI * 2);
+        ctx.fill();
+      } else {
+        // Fluttering butterfly wings
+        const flap = Math.abs(Math.sin(globalTime * 12 + bf.phase));
+        ctx.fillStyle = bf.col;
+        ctx.beginPath();
+        safeEllipse(ctx, bx - 5 * flap, by, 6 * flap + 1, 5, -0.3);
+        safeEllipse(ctx, bx + 5 * flap, by, 6 * flap + 1, 5, 0.3);
+        ctx.fill();
+      }
+    }
+
+    // Drifting petals
+    for (const pt of petals) {
+      ctx.save();
+      ctx.translate(pt.x, pt.y);
+      ctx.rotate(pt.rot);
+      ctx.fillStyle = pt.color;
+      ctx.beginPath();
+      safeEllipse(ctx, 0, 0, 5.5, 3);
+      ctx.fill();
+      ctx.restore();
+    }
+  }
+
+  // --- Draw Glowing Target Rings & Dotted Drag Guide Arrow ---
+  function drawPushGuides() {
+    if (balloon.respawnTimer > 0 || balloon.attachingAnimal || balloon.selfPoppingTimer > 0) return;
+
+    const dangerTh = getDangerThreshold();
+    const inDanger = balloon.air >= dangerTh;
+    // Show soft hint rings even when half-inflated, and bright pulsing target rings when ready/dragging!
+    const guideStrength = inDanger ? 1.0 : (balloon.dragging ? 0.55 : clamp((balloon.air - 0.32) / 0.28, 0, 0.4));
+    if (guideStrength <= 0.02) return;
+
+    const nearest = findNearestAnimal(balloon.x, balloon.y, 999);
+    const pulse = 0.5 + 0.5 * Math.sin(globalTime * 8);
+
+    // 1. Glowing target rings around every rival animal!
+    for (const a of animals) {
+      const isClosest = a === nearest;
+      const ringX = a.x;
+      const ringY = a.y - 42;
+      const baseR = isClosest && (inDanger || balloon.dragging) ? 74 + pulse * 8 : 64 + pulse * 4;
+
+      ctx.save();
+      if (inDanger) {
+        // Bright golden-orange glowing target ring!
+        ctx.strokeStyle = isClosest ? 'rgba(255, 230, 60, 0.96)' : 'rgba(255, 210, 80, 0.65)';
+        ctx.lineWidth = isClosest ? 7 : 4.5;
+        ctx.fillStyle = isClosest ? 'rgba(255, 238, 88, 0.22)' : 'rgba(255, 224, 130, 0.10)';
+        ctx.beginPath();
+        ctx.arc(ringX, ringY, baseR, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.setLineDash([14, 10]);
+        ctx.lineDashOffset = -globalTime * 48;
+        ctx.stroke();
+        ctx.setLineDash([]);
+      } else {
+        // Gentle preview ring so child sees where the balloon will go
+        ctx.strokeStyle = `rgba(255, 255, 255, ${(0.55 * guideStrength).toFixed(2)})`;
+        ctx.lineWidth = 3.5;
+        ctx.setLineDash([10, 10]);
+        ctx.lineDashOffset = -globalTime * 30;
+        ctx.beginPath();
+        ctx.arc(ringX, ringY, baseR, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.setLineDash([]);
+      }
+      ctx.restore();
+    }
+
+    // 2. Animated Dotted Curved Arrow from Swollen Balloon to Nearest Animal!
+    if (nearest && (inDanger || balloon.dragging)) {
+      const sx = balloon.x;
+      const sy = balloon.y - 10;
+      const tx = nearest.x;
+      const ty = nearest.y - 46;
+      const dist = Math.hypot(tx - sx, ty - sy);
+
+      if (dist > 55) {
+        const mx = (sx + tx) * 0.5;
+        const my = Math.min(sy, ty) - clamp(dist * 0.22, 28, 85);
+
+        ctx.save();
+        // Outer white halo stroke for crisp contrast on any background
+        ctx.lineCap = 'round';
+        ctx.setLineDash([14, 14]);
+        ctx.lineDashOffset = -globalTime * 85;
+
+        ctx.strokeStyle = 'rgba(255,255,255,0.9)';
+        ctx.lineWidth = 11;
+        ctx.beginPath();
+        ctx.moveTo(sx, sy);
+        ctx.quadraticCurveTo(mx, my, tx, ty);
+        ctx.stroke();
+
+        ctx.strokeStyle = inDanger ? '#ff3d00' : '#ffb300';
+        ctx.lineWidth = 6.5;
+        ctx.beginPath();
+        ctx.moveTo(sx, sy);
+        ctx.quadraticCurveTo(mx, my, tx, ty);
+        ctx.stroke();
+        ctx.setLineDash([]);
+
+        // Bouncing Arrowhead pointing right at the target animal
+        const ang = Math.atan2(ty - my, tx - mx);
+        const ax = tx - Math.cos(ang) * 48;
+        const ay = ty - Math.sin(ang) * 48;
+        ctx.translate(ax, ay);
+        ctx.rotate(ang);
+        ctx.fillStyle = inDanger ? '#ffeb3b' : '#ffffff';
+        ctx.strokeStyle = inDanger ? '#ff3d00' : '#ffb300';
+        ctx.lineWidth = 3.5;
+        ctx.beginPath();
+        ctx.moveTo(16, 0);
+        ctx.lineTo(-12, -13);
+        ctx.lineTo(-7, 0);
+        ctx.lineTo(-12, 13);
+        ctx.closePath();
+        ctx.fill();
+        ctx.stroke();
+        ctx.restore();
+      }
+    }
+  }
+
+  // --- Draw Larger, Expressive Rival Animals on Tree-Stump Seats ---
+  function drawAnimal(a) {
+    const sp = a.species;
+    const isSoot = a.state === 'soot_shock';
+    const isChain = a.state === 'chain_jump';
+    const isLaugh = a.state === 'laugh_point';
+
+    // Cute Tree Stump Cushion Seat anchored on the rug (#12 furniture!)
+    ctx.save();
+    ctx.translate(a.x, a.y + 24);
+    ctx.fillStyle = 'rgba(0,0,0,0.14)';
+    ctx.beginPath();
+    safeEllipse(ctx, 0, 12, 58, 16);
+    ctx.fill();
+    ctx.fillStyle = '#8d5b3c';
+    rRect(ctx, -46, -12, 92, 22, 8);
+    ctx.fill();
+    ctx.fillStyle = '#f3d5a5';
+    ctx.beginPath();
+    safeEllipse(ctx, 0, -12, 46, 12);
+    ctx.fill();
+    ctx.restore();
+
+    const bob = Math.sin(a.bobPhase) * 4.5;
+    const laughBounce = isLaugh ? Math.abs(Math.sin(globalTime * 15 + a.bobPhase)) * -14 : 0;
+    const idlePeekX = a.idleActType === 1 ? Math.sin(globalTime * 5) * 10 : 0;
+    const nervousLeanX = a.nervousAmt > 0.05 ? Math.sign(a.x - balloon.x) * a.nervousAmt * 20 : 0;
+    const nervousShake = a.nervousAmt > 0.2 ? Math.sin(globalTime * 44 + a.bobPhase) * a.nervousAmt * 5.5 : 0;
+
+    const cx = a.x + nervousLeanX + nervousShake + idlePeekX;
+    const cy = a.y + a.jumpY + bob + laughBounce;
+    const ANIMAL_SCALE = 1.38; // ~1.4x bigger & chunkier!
+
+    ctx.save();
+    ctx.translate(cx, cy);
+    ctx.scale(a.enterScale * ANIMAL_SCALE, a.enterScale * ANIMAL_SCALE);
+
+    // Tail swaying energetically
+    const tailWag = Math.sin(globalTime * (isLaugh ? 15 : 5.2) + a.bobPhase) * 12;
+    if (sp.id === 'cat' || sp.id === 'monkey') {
+      ctx.strokeStyle = isSoot ? '#4a4a52' : sp.fur;
+      ctx.lineWidth = 9.5;
+      ctx.lineCap = 'round';
+      ctx.beginPath();
+      ctx.moveTo(26, 8);
+      ctx.quadraticCurveTo(56, -8 + tailWag, 49, -34);
+      ctx.stroke();
+    } else if (sp.id === 'fox' || sp.id === 'dog') {
+      ctx.fillStyle = isSoot ? '#4a4a52' : sp.fur;
+      ctx.beginPath();
+      safeEllipse(ctx, 37, 4 + tailWag * 0.45, 19, 11, -0.4);
+      ctx.fill();
+    }
+
+    // Body
+    ctx.fillStyle = isSoot ? '#484850' : sp.fur;
+    ctx.beginPath();
+    safeEllipse(ctx, 0, 0, 36, 32);
+    ctx.fill();
+
+    // Tummy patch
+    ctx.fillStyle = isSoot ? '#62626b' : (sp.id === 'panda' ? '#ffffff' : sp.sub);
+    ctx.beginPath();
+    safeEllipse(ctx, 0, 4, 22, 20);
+    ctx.fill();
+
+    // Scarf
+    ctx.fillStyle = isSoot ? '#5c5c66' : sp.scarf;
+    rRect(ctx, -21, -24, 42, 10, 5);
+    ctx.fill();
+
+    // Head + Ears
+    const headY = -48;
+    const earWiggle = a.idleActType === 2 || isChain || a.nervousAmt > 0.35;
+    drawAnimalEars(sp, headY, isSoot, earWiggle);
+
+    // Puffy soot cloud silhouette when popped
+    if (isSoot) {
+      ctx.fillStyle = '#34343b';
+      for (let k = 0; k < 10; k++) {
+        const ang = (Math.PI * 2 * k) / 10 + Math.sin(globalTime * 8) * 0.05;
+        ctx.beginPath();
+        ctx.arc(Math.cos(ang) * 35, headY - 4 + Math.sin(ang) * 31, 15, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+
+    ctx.fillStyle = isSoot ? '#45454d' : sp.fur;
+    ctx.beginPath();
+    safeEllipse(ctx, 0, headY, 37, 33);
+    ctx.fill();
+
+    if (!isSoot) {
+      if (sp.id === 'monkey') {
+        ctx.fillStyle = sp.sub;
+        ctx.beginPath();
+        safeEllipse(ctx, 0, headY + 5, 25, 20);
+        ctx.fill();
+      } else if (sp.id === 'fox') {
+        ctx.fillStyle = sp.sub;
+        ctx.beginPath();
+        safeEllipse(ctx, -18, headY + 10, 16, 11);
+        safeEllipse(ctx, 18, headY + 10, 16, 11);
+        ctx.fill();
+      } else if (sp.id === 'panda') {
+        ctx.fillStyle = sp.sub;
+        ctx.beginPath();
+        safeEllipse(ctx, -13, headY - 2, 10, 8, -0.3);
+        safeEllipse(ctx, 13, headY - 2, 10, 8, 0.3);
+        ctx.fill();
+      }
+    } else {
+      ctx.fillStyle = '#2b2b32';
+      ctx.beginPath();
+      safeEllipse(ctx, -14, headY + 8, 12, 8);
+      safeEllipse(ctx, 15, headY + 6, 11, 9);
+      ctx.fill();
+    }
+
+    if (!isSoot) {
+      ctx.fillStyle = sp.cheek;
+      ctx.globalAlpha = 0.68;
+      ctx.beginPath();
+      ctx.arc(-21, headY + 8, 6.8, 0, Math.PI * 2);
+      ctx.arc(21, headY + 8, 6.8, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.globalAlpha = 1;
+    }
+
+    // Eyes
+    const lookDx = clamp((balloon.x - cx) * 0.015, -3.5, 3.5);
+    const lookDy = clamp((balloon.y - (cy + headY)) * 0.015, -2.5, 3.5);
+
+    if (isSoot) {
+      const blinkSoot = Math.sin(globalTime * 11) > 0.88;
+      [-13, 13].forEach((ex) => {
+        ctx.fillStyle = '#ffffff';
+        ctx.beginPath();
+        safeEllipse(ctx, ex, headY - 2, 11, blinkSoot ? 2 : 12);
+        ctx.fill();
+        if (!blinkSoot) {
+          ctx.fillStyle = '#18181e';
+          ctx.beginPath();
+          ctx.arc(ex, headY - 2, 4.4, 0, Math.PI * 2);
+          ctx.fill();
+        }
+      });
+    } else if (isLaugh) {
+      ctx.strokeStyle = '#3e2723';
+      ctx.lineWidth = 3.5;
+      ctx.lineCap = 'round';
+      ctx.beginPath();
+      ctx.moveTo(-20, headY - 6);
+      ctx.lineTo(-11, headY - 2);
+      ctx.lineTo(-20, headY + 3);
+      ctx.moveTo(20, headY - 6);
+      ctx.lineTo(11, headY - 2);
+      ctx.lineTo(20, headY + 3);
+      ctx.stroke();
+    } else if (isChain || a.nervousAmt > 0.35) {
+      [-13, 13].forEach((ex) => {
+        ctx.fillStyle = '#ffffff';
+        ctx.beginPath();
+        ctx.arc(ex, headY - 3, 9, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.strokeStyle = '#3e2723';
+        ctx.lineWidth = 2;
+        ctx.stroke();
+        ctx.fillStyle = '#212121';
+        ctx.beginPath();
+        ctx.arc(ex + lookDx, headY - 3 + lookDy, 3.6, 0, Math.PI * 2);
+        ctx.fill();
+      });
+    } else {
+      const blinking = a.blinkTimer < 0 || a.idleActType === 3;
+      [-13, 13].forEach((ex) => {
+        if (blinking) {
+          ctx.strokeStyle = '#3e2723';
+          ctx.lineWidth = 3;
+          ctx.beginPath();
+          ctx.moveTo(ex - 6, headY - 2);
+          ctx.lineTo(ex + 6, headY - 2);
+          ctx.stroke();
+        } else {
+          ctx.fillStyle = sp.id === 'panda' ? '#ffffff' : '#2d221e';
+          ctx.beginPath();
+          ctx.arc(ex + lookDx * 0.6, headY - 2 + lookDy * 0.6, sp.id === 'panda' ? 4.6 : 5.2, 0, Math.PI * 2);
+          ctx.fill();
+          if (sp.id === 'panda') {
+            ctx.fillStyle = '#111';
+            ctx.beginPath();
+            ctx.arc(ex + lookDx * 0.6, headY - 2 + lookDy * 0.6, 2.6, 0, Math.PI * 2);
+            ctx.fill();
+          }
+          ctx.fillStyle = '#ffffff';
+          ctx.beginPath();
+          ctx.arc(ex - 1.5 + lookDx * 0.6, headY - 4 + lookDy * 0.6, 1.9, 0, Math.PI * 2);
+          ctx.fill();
+        }
+      });
+    }
+
+    // Nose & Mouth
+    if (sp.id === 'penguin') {
+      ctx.fillStyle = '#ffb300';
+      ctx.beginPath();
+      ctx.moveTo(-7, headY + 4);
+      ctx.lineTo(7, headY + 4);
+      ctx.lineTo(0, headY + 13);
+      ctx.closePath();
+      ctx.fill();
+    } else {
+      ctx.fillStyle = isSoot ? '#222' : '#4e342e';
+      ctx.beginPath();
+      safeEllipse(ctx, 0, headY + 5, 4.5, 3.3);
+      ctx.fill();
+
+      ctx.strokeStyle = isSoot ? '#fff' : '#4e342e';
+      ctx.lineWidth = 2.4;
+      if (isSoot || isChain || a.nervousAmt > 0.45 || a.idleActType === 3) {
+        ctx.fillStyle = isSoot ? '#ff8a80' : '#ef5350';
+        ctx.beginPath();
+        safeEllipse(ctx, 0, headY + 14, 5.5, 6.8);
+        ctx.fill();
+      } else if (isLaugh) {
+        ctx.fillStyle = '#ff7043';
+        ctx.beginPath();
+        ctx.arc(0, headY + 10, 9.5, 0, Math.PI);
+        ctx.fill();
+      } else {
+        ctx.beginPath();
+        ctx.arc(-4, headY + 10, 4, 0, Math.PI * 0.85);
+        ctx.stroke();
+        ctx.beginPath();
+        ctx.arc(4, headY + 10, 4, Math.PI * 0.15, Math.PI);
+        ctx.stroke();
+      }
+    }
+
+    if (sp.id === 'cat') {
+      ctx.strokeStyle = isSoot ? '#ccc' : '#6d4c41';
+      ctx.lineWidth = 1.6;
+      [-1, 1].forEach((s) => {
+        ctx.beginPath();
+        ctx.moveTo(s * 20, headY + 5);
+        ctx.lineTo(s * 34, headY + 3);
+        ctx.moveTo(s * 20, headY + 9);
+        ctx.lineTo(s * 34, headY + 11);
+        ctx.stroke();
+      });
+    }
+
+    // Paws / Arms
+    const pawCol = isSoot ? '#45454d' : sp.fur;
+    ctx.fillStyle = pawCol;
+    if (isLaugh) {
+      const pointAngle = Math.atan2(TABLE_Y - cy, TABLE_X - cx);
+      ctx.save();
+      ctx.translate(22, -10);
+      ctx.rotate(pointAngle);
+      rRect(ctx, 0, -7, 32, 14, 7);
+      ctx.fill();
+      rRect(ctx, 26, -4, 14, 8, 4);
+      ctx.fill();
+      ctx.restore();
+
+      ctx.beginPath();
+      safeEllipse(ctx, -16, 4, 11, 8, 0.3);
+      ctx.fill();
+    } else if (isSoot || isChain || a.idleActType === 3) {
+      [-28, 28].forEach((px, idx) => {
+        ctx.save();
+        ctx.translate(px, -14);
+        ctx.rotate(idx === 0 ? -0.65 : 0.65);
+        safeEllipse(ctx, 0, -11, 8.5, 16);
+        ctx.fill();
+        ctx.restore();
+      });
+    } else if (a.nervousAmt > 0.3) {
+      const wave = Math.sin(globalTime * 22) * 0.38;
+      [-24, 24].forEach((px, idx) => {
+        ctx.save();
+        ctx.translate(px, -16);
+        ctx.rotate((idx === 0 ? -0.3 : 0.3) + wave);
+        safeEllipse(ctx, 0, -8, 8, 13);
+        ctx.fill();
+        ctx.restore();
+      });
+      ctx.fillStyle = '#4fc3f7';
+      ctx.beginPath();
+      safeEllipse(ctx, 37, headY - 14 + (globalTime * 24) % 10, 3.8, 6, 0.2);
+      ctx.fill();
+    } else if (a.boopTimer > 0) {
+      ctx.beginPath();
+      safeEllipse(ctx, 18, -24, 12, 9, -0.5);
+      ctx.fill();
+      ctx.beginPath();
+      safeEllipse(ctx, -26, 0, 9, 12, 0.2);
+      ctx.fill();
+    } else {
+      const pawIdle = Math.sin(globalTime * 3.2 + a.bobPhase) * 2.5;
+      ctx.beginPath();
+      safeEllipse(ctx, -27, 2 + pawIdle, 8.5, 12, 0.25);
+      safeEllipse(ctx, 27, 2 - pawIdle, 8.5, 12, -0.25);
+      ctx.fill();
+    }
+
+    // Prominent Chain-Reaction Surprise Bolts above head!
+    if (isChain) {
+      ctx.strokeStyle = '#ffeb3b';
+      ctx.lineWidth = 4;
+      ctx.lineCap = 'round';
+      for (let i = -1; i <= 1; i++) {
+        ctx.beginPath();
+        ctx.moveTo(i * 15, headY - 40);
+        ctx.lineTo(i * 21, headY - 58);
+        ctx.stroke();
+      }
+    }
+
+    // Soot spinning stars above head
+    if (isSoot) {
+      for (let i = 0; i < 3; i++) {
+        const ang = globalTime * 4.8 + (i * Math.PI * 2) / 3;
+        const sx = Math.cos(ang) * 27;
+        const sy = headY - 45 + Math.sin(ang) * 7;
+        drawMiniStar(sx, sy, 6.5, '#ffe066');
+      }
+    }
+
+    ctx.restore();
+  }
+
+  function drawAnimalEars(sp, headY, isSoot, perked) {
+    const fur = isSoot ? '#3c3c44' : sp.fur;
+    const inner = isSoot ? '#585862' : sp.ear;
+    const perk = perked ? -7 : 0;
+
+    if (sp.id === 'rabbit') {
+      [-15, 15].forEach((ex, i) => {
+        const tilt = (i === 0 ? -0.14 : 0.14) + Math.sin(globalTime * (perked ? 14 : 3.2) + i) * (perked ? 0.18 : 0.06);
+        ctx.save();
+        ctx.translate(ex, headY - 22 + perk * 0.5);
+        ctx.rotate(tilt);
+        ctx.fillStyle = fur;
+        ctx.beginPath();
+        safeEllipse(ctx, 0, -22, 9.5, 26);
+        ctx.fill();
+        ctx.fillStyle = inner;
+        ctx.beginPath();
+        safeEllipse(ctx, 0, -22, 5, 19);
+        ctx.fill();
+        ctx.restore();
+      });
+    } else if (sp.id === 'bear' || sp.id === 'panda') {
+      const c = sp.id === 'panda' ? (isSoot ? '#2c2c33' : sp.ear) : fur;
+      [-24, 24].forEach((ex) => {
+        ctx.fillStyle = c;
+        ctx.beginPath();
+        ctx.arc(ex, headY - 23 + perk * 0.35, 12, 0, Math.PI * 2);
+        ctx.fill();
+        if (sp.id === 'bear' && !isSoot) {
+          ctx.fillStyle = inner;
+          ctx.beginPath();
+          ctx.arc(ex, headY - 23 + perk * 0.35, 6.5, 0, Math.PI * 2);
+          ctx.fill();
+        }
+      });
+    } else if (sp.id === 'cat' || sp.id === 'fox') {
+      [-22, 22].forEach((ex, i) => {
+        const s = i === 0 ? -1 : 1;
+        ctx.fillStyle = fur;
+        ctx.beginPath();
+        ctx.moveTo(ex - s * 10, headY - 14);
+        ctx.lineTo(ex + s * 6, headY - 40 + perk);
+        ctx.lineTo(ex + s * 14, headY - 18);
+        ctx.closePath();
+        ctx.fill();
+        ctx.fillStyle = inner;
+        ctx.beginPath();
+        ctx.moveTo(ex - s * 5, headY - 17);
+        ctx.lineTo(ex + s * 5, headY - 33 + perk);
+        ctx.lineTo(ex + s * 10, headY - 19);
+        ctx.closePath();
+        ctx.fill();
+      });
+    } else if (sp.id === 'dog') {
+      [-31, 31].forEach((ex, i) => {
+        ctx.save();
+        ctx.translate(ex, headY - 10);
+        ctx.rotate((i === 0 ? 0.35 : -0.35) + (perked ? (i === 0 ? 0.85 : -0.85) : 0));
+        ctx.fillStyle = inner;
+        ctx.beginPath();
+        safeEllipse(ctx, 0, 12, 9, 18);
+        ctx.fill();
+        ctx.restore();
+      });
+    } else if (sp.id === 'monkey') {
+      [-34, 34].forEach((ex) => {
+        ctx.fillStyle = fur;
+        ctx.beginPath();
+        ctx.arc(ex, headY - 2, 12, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = inner;
+        ctx.beginPath();
+        ctx.arc(ex, headY - 2, 7.5, 0, Math.PI * 2);
+        ctx.fill();
+      });
+    }
+  }
+
+  function drawMiniStar(x, y, r, color) {
+    ctx.fillStyle = color;
+    ctx.beginPath();
+    for (let i = 0; i < 10; i++) {
+      const rad = i % 2 === 0 ? r : r * 0.45;
+      const a = (Math.PI * i) / 5 - Math.PI * 0.5;
+      if (i === 0) ctx.moveTo(x + Math.cos(a) * rad, y + Math.sin(a) * rad);
+      else ctx.lineTo(x + Math.cos(a) * rad, y + Math.sin(a) * rad);
+    }
+    ctx.closePath();
+    ctx.fill();
+  }
+
+  // --- Draw Foreground Table, Air Pump & Large Active Balloon ---
+  function drawPlayerTableAndPump() {
+    ctx.fillStyle = 'rgba(0,0,0,0.16)';
+    ctx.beginPath();
+    safeEllipse(ctx, TABLE_X, TABLE_Y + 46, 220, 38);
+    ctx.fill();
+
+    ctx.fillStyle = '#a1683a';
+    ctx.beginPath();
+    safeEllipse(ctx, TABLE_X, TABLE_Y + 15, 200, 52);
+    ctx.fill();
+
+    ctx.fillStyle = '#ecc08a';
+    ctx.beginPath();
+    safeEllipse(ctx, TABLE_X, TABLE_Y, 196, 48);
+    ctx.fill();
+
+    ctx.fillStyle = '#ff7043';
+    ctx.beginPath();
+    safeEllipse(ctx, NOZZLE_X, NOZZLE_Y + 20, 64, 19);
+    ctx.fill();
+
+    // Hose connecting pump to nozzle
+    ctx.strokeStyle = '#455a64';
+    ctx.lineWidth = 8;
+    ctx.lineCap = 'round';
+    ctx.beginPath();
+    ctx.moveTo(PUMP_X + 28, PUMP_Y + 16);
+    ctx.quadraticCurveTo(465, 738, NOZZLE_X, NOZZLE_Y + 15);
+    ctx.stroke();
+
+    // Brass nozzle
+    ctx.fillStyle = '#ffd54f';
+    rRect(ctx, NOZZLE_X - 15, NOZZLE_Y - 3, 30, 22, 6);
+    ctx.fill();
+
+    // Bouncy Air Pump
+    const pPress = playerState.pumpSquash * 20;
+    ctx.fillStyle = '#29b6f6';
+    rRect(ctx, PUMP_X - 30, PUMP_Y - 38, 60, 64, 12);
+    ctx.fill();
+    ctx.fillStyle = '#cfd8dc';
+    ctx.fillRect(PUMP_X - 6, PUMP_Y - 70 + pPress, 12, 36 - pPress * 0.5);
+    ctx.fillStyle = '#ff5252';
+    rRect(ctx, PUMP_X - 32, PUMP_Y - 82 + pPress, 64, 16, 8);
+    ctx.fill();
+
+    const litBeads = Math.min(5, 1 + Math.floor(successCount / 2));
+    for (let b = 0; b < 5; b++) {
+      ctx.fillStyle = b < litBeads ? '#ffee58' : 'rgba(255,255,255,0.3)';
+      ctx.beginPath();
+      ctx.arc(PUMP_X - 18 + b * 9, PUMP_Y - 6, 3.6, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    // Player's cute paws on table edges
+    const isPlayerSoot = playerState.sootTimer > 0;
+    [-148, 148].forEach((ox, idx) => {
+      const waveY = isPlayerSoot ? Math.sin(playerState.pawWave + idx * 2) * 15 - 12 : 0;
+      const waveX = isPlayerSoot ? Math.cos(playerState.pawWave + idx) * 8 : 0;
+      ctx.save();
+      ctx.translate(TABLE_X + ox + waveX, TABLE_Y + 20 + waveY);
+      ctx.fillStyle = isPlayerSoot ? '#44444c' : '#fff8f0';
+      ctx.beginPath();
+      safeEllipse(ctx, 0, 0, 29, 22, idx === 0 ? 0.25 : -0.25);
+      ctx.fill();
+      ctx.strokeStyle = isPlayerSoot ? '#2b2b30' : '#d7ccc8';
+      ctx.lineWidth = 2.5;
+      ctx.stroke();
+      ctx.fillStyle = isPlayerSoot ? '#686873' : '#ffb2c1';
+      ctx.beginPath();
+      ctx.arc(-9, -5, 4.3, 0, Math.PI * 2);
+      ctx.arc(0, -9, 4.6, 0, Math.PI * 2);
+      ctx.arc(9, -5, 4.3, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+    });
+
+    if (isPlayerSoot) {
+      for (let i = 0; i < 4; i++) {
+        const ang = globalTime * 5 + (i * Math.PI) / 2;
+        drawMiniStar(TABLE_X + Math.cos(ang) * 82, TABLE_Y - 40 + Math.sin(ang) * 16, 9, '#ffe066');
+      }
+    }
+  }
+
+  function drawActiveBalloon() {
+    if (balloon.respawnTimer > 0) return;
+
+    const bType = BALLOON_TYPES[balloon.typeIdx];
+    const dangerTh = getDangerThreshold();
+    const dangerRatio = clamp((balloon.air - (dangerTh - 0.1)) / (1 - (dangerTh - 0.1)), 0, 1);
+    const inDanger = balloon.air >= dangerTh;
+    const isMega = balloon.air >= 0.84;
+
+    const vibAmp = inDanger ? (2.8 + dangerRatio * 6.0) : 0;
+    const vx = vibAmp ? Math.sin(globalTime * 58) * vibAmp : 0;
+    const vy = vibAmp ? Math.cos(globalTime * 51) * vibAmp * 0.7 : 0;
+
+    const bx = balloon.x + vx;
+    const by = balloon.y + vy;
+    const r = getBalloonRadius();
+
+    // String
+    ctx.strokeStyle = 'rgba(255,255,255,0.9)';
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    if (!balloon.dragging && !balloon.attachingAnimal) {
+      ctx.moveTo(NOZZLE_X, NOZZLE_Y);
+      ctx.lineTo(bx, by + r * 0.88);
+    } else {
+      ctx.moveTo(bx, by + r * 0.92);
+      ctx.quadraticCurveTo(bx - 14, by + r + 22, bx + 8, by + r + 38);
+    }
+    ctx.stroke();
+
+    ctx.save();
+    ctx.translate(bx, by);
+    const sx = 1 + balloon.squash * 0.25 + (inDanger ? Math.sin(globalTime * 22) * 0.04 : 0);
+    const sy = 1 - balloon.squash * 0.25 - (inDanger ? Math.sin(globalTime * 22) * 0.04 : 0);
+    ctx.scale(sx, sy);
+
+    const pulseRed = inDanger && Math.sin(globalTime * (isMega ? 26 : 16)) > 0 ? 0.2 : 0;
+    const redMix = clamp(dangerRatio * 0.8 + pulseRed, 0, 0.94);
+    const fillCol = lerpColor(bType.color, '#ff2626', redMix);
+
+    if (inDanger) {
+      ctx.fillStyle = isMega ? 'rgba(255,40,40,0.32)' : 'rgba(255,100,60,0.24)';
+      ctx.beginPath();
+      ctx.arc(0, 0, r * 1.2, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    ctx.fillStyle = fillCol;
+    drawBalloonPath(bType.shape, r);
+    ctx.fill();
+
+    ctx.strokeStyle = 'rgba(255,255,255,0.35)';
+    ctx.lineWidth = 2.5;
+    ctx.stroke();
+
+    ctx.save();
+    drawBalloonPath(bType.shape, r);
+    ctx.clip();
+    const accCol = lerpColor(bType.accent, '#ffcdd2', redMix * 0.65);
+    if (bType.shape === 'dots') {
+      ctx.fillStyle = accCol;
+      [[-0.35, -0.25], [0.3, -0.3], [0, 0.15], [-0.32, 0.35], [0.35, 0.28]].forEach(([dx, dy]) => {
+        ctx.beginPath();
+        ctx.arc(dx * r, dy * r, r * 0.14, 0, Math.PI * 2);
+        ctx.fill();
+      });
+    } else if (bType.shape === 'stripe') {
+      ctx.strokeStyle = accCol;
+      ctx.lineWidth = r * 0.16;
+      [-0.45, 0, 0.45].forEach((dx) => {
+        ctx.beginPath();
+        ctx.moveTo(dx * r, -r);
+        ctx.quadraticCurveTo(dx * r * 1.35, 0, dx * r, r);
+        ctx.stroke();
+      });
+    } else if (bType.shape === 'rainbow') {
+      const bands = ['#ff80ab', '#ffd54f', '#69f0ae', '#40c4ff'];
+      bands.forEach((bc, idx) => {
+        ctx.fillStyle = lerpColor(bc, '#ff3d3d', redMix * 0.72);
+        ctx.fillRect(-r, -r + idx * (r * 0.5), r * 2, r * 0.52);
+      });
+    }
+    ctx.restore();
+
+    // Knot
+    ctx.fillStyle = fillCol;
+    ctx.beginPath();
+    ctx.moveTo(-8, r * 0.88);
+    ctx.lineTo(8, r * 0.88);
+    ctx.lineTo(13, r * 1.0);
+    ctx.lineTo(-13, r * 1.0);
+    ctx.closePath();
+    ctx.fill();
+
+    // Glossy sheen
+    ctx.fillStyle = 'rgba(255,255,255,0.55)';
+    ctx.beginPath();
+    safeEllipse(ctx, -r * 0.34, -r * 0.32, r * 0.15, r * 0.28, -0.45);
+    ctx.fill();
+    ctx.beginPath();
+    ctx.arc(-r * 0.18, -r * 0.58, r * 0.06, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Comical danger sweat & vibration lines
+    if (inDanger) {
+      ctx.strokeStyle = isMega ? '#ffeb3b' : '#ff5252';
+      ctx.lineWidth = 4;
+      ctx.lineCap = 'round';
+      [-1, 1].forEach((side) => {
+        ctx.beginPath();
+        ctx.arc(0, 0, r * 1.13, side === -1 ? Math.PI * 0.82 : -Math.PI * 0.18, side === -1 ? Math.PI * 1.18 : Math.PI * 0.18);
+        ctx.stroke();
+      });
+
+      ctx.fillStyle = '#80d8ff';
+      const swY = -r * 0.5 + ((globalTime * 45) % 18);
+      ctx.beginPath();
+      safeEllipse(ctx, r * 1.05, swY, 5.5, 9, 0.35);
+      ctx.fill();
+    }
+
+    ctx.restore();
+
+    // Wordless finger-tap picture hint before first touch
+    if (!interactedOnce) {
+      const pulse = Math.sin(globalTime * 5.5) * 7;
+      const hx = bx + r + 28 + pulse;
+      const hy = by + 8;
+      ctx.save();
+      ctx.fillStyle = 'rgba(255,255,255,0.95)';
+      ctx.strokeStyle = '#ff7043';
+      ctx.lineWidth = 3.5;
+      rRect(ctx, hx, hy - 12, 38, 24, 11);
+      ctx.fill();
+      ctx.stroke();
+      rRect(ctx, hx - 18, hy - 7, 24, 12, 6);
+      ctx.fill();
+      ctx.stroke();
+      ctx.restore();
+    }
+  }
+
+  function drawBalloonPath(shape, r) {
+    ctx.beginPath();
+    if (shape === 'heart') {
+      ctx.moveTo(0, r * 0.92);
+      ctx.bezierCurveTo(-r * 1.25, r * 0.25, -r * 1.1, -r * 0.85, 0, -r * 0.35);
+      ctx.bezierCurveTo(r * 1.1, -r * 0.85, r * 1.25, r * 0.25, 0, r * 0.92);
+    } else if (shape === 'pear') {
+      ctx.moveTo(0, -r * 0.95);
+      ctx.bezierCurveTo(r * 0.55, -r * 0.95, r * 1.02, -r * 0.05, r * 0.92, r * 0.42);
+      ctx.bezierCurveTo(r * 0.82, r * 0.85, r * 0.35, r * 0.95, 0, r * 0.95);
+      ctx.bezierCurveTo(-r * 0.35, r * 0.95, -r * 0.82, r * 0.85, -r * 0.92, r * 0.42);
+      ctx.bezierCurveTo(-r * 1.02, -r * 0.05, -r * 0.55, -r * 0.95, 0, -r * 0.95);
+    } else if (shape === 'star') {
+      const pts = 5;
+      for (let i = 0; i < pts * 2; i++) {
+        const rad = i % 2 === 0 ? r * 1.02 : r * 0.68;
+        const a = (Math.PI * i) / pts - Math.PI * 0.5;
+        const px = Math.cos(a) * rad;
+        const py = Math.sin(a) * rad;
+        if (i === 0) ctx.moveTo(px, py);
+        else ctx.lineTo(px, py);
+      }
+      ctx.closePath();
+    } else if (shape === 'bunny') {
+      safeEllipse(ctx, -r * 0.38, -r * 0.88, r * 0.22, r * 0.46, -0.18);
+      safeEllipse(ctx, r * 0.38, -r * 0.88, r * 0.22, r * 0.46, 0.18);
+      safeEllipse(ctx, 0, r * 0.06, r * 0.86, r * 0.86);
+    } else if (shape === 'peanut') {
+      ctx.moveTo(0, -r * 0.95);
+      ctx.bezierCurveTo(r * 0.88, -r * 0.95, r * 0.75, -r * 0.2, r * 0.48, 0);
+      ctx.bezierCurveTo(r * 0.85, r * 0.25, r * 0.95, r * 0.92, 0, r * 0.92);
+      ctx.bezierCurveTo(-r * 0.95, r * 0.92, -r * 0.85, r * 0.25, -r * 0.48, 0);
+      ctx.bezierCurveTo(-r * 0.75, -r * 0.2, -r * 0.88, -r * 0.95, 0, -r * 0.95);
+    } else if (shape === 'crown') {
+      ctx.moveTo(-r * 0.75, r * 0.4);
+      ctx.lineTo(-r * 0.92, -r * 0.55);
+      ctx.lineTo(-r * 0.36, -r * 0.18);
+      ctx.lineTo(0, -r * 0.85);
+      ctx.lineTo(r * 0.36, -r * 0.18);
+      ctx.lineTo(r * 0.92, -r * 0.55);
+      ctx.lineTo(r * 0.75, r * 0.4);
+      ctx.quadraticCurveTo(0, r * 1.15, -r * 0.75, r * 0.4);
+    } else {
+      safeEllipse(ctx, 0, 0, r * 0.88, r * 0.96);
+    }
+  }
+
+  // --- ALWAYS-VISIBLE Bright Collection 1: Top Soot-Face Photo Shelf + Time Dial ---
+  function drawTopCollectionShelfAndTimeDial() {
+    // 1. Cheerful Time-Stage Dial Badge (Top-Left)
+    const bx = 60, by = 44;
+    ctx.fillStyle = 'rgba(255, 250, 235, 0.94)';
+    ctx.beginPath();
+    ctx.arc(bx, by, 32, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.strokeStyle = '#ffb74d';
+    ctx.lineWidth = 3;
+    ctx.stroke();
+
+    const stageProg = stageFloat - Math.floor(stageFloat);
+    ctx.strokeStyle = '#ff7043';
+    ctx.lineWidth = 5;
+    ctx.beginPath();
+    ctx.arc(bx, by, 28, -Math.PI * 0.5, -Math.PI * 0.5 + stageProg * Math.PI * 2);
+    ctx.stroke();
+
+    if (currentStageIdx === 0) {
+      ctx.fillStyle = '#fdd835';
+      ctx.beginPath();
+      ctx.arc(bx, by, 13, 0, Math.PI * 2);
+      ctx.fill();
+    } else if (currentStageIdx === 1) {
+      ctx.fillStyle = '#ff5252';
+      ctx.beginPath();
+      safeEllipse(ctx, bx, by, 10, 13);
+      ctx.fill();
+      ctx.fillStyle = '#3e2723';
+      ctx.fillRect(bx - 5, by - 14, 10, 3);
+    } else if (currentStageIdx === 2) {
+      ctx.fillStyle = '#ff7043';
+      ctx.beginPath();
+      ctx.arc(bx, by + 5, 13, Math.PI, 0);
+      ctx.fill();
+      ctx.strokeStyle = '#ef6c00';
+      ctx.lineWidth = 2.5;
+      ctx.beginPath();
+      ctx.moveTo(bx - 16, by + 6);
+      ctx.lineTo(bx + 16, by + 6);
+      ctx.stroke();
+    } else {
+      ctx.fillStyle = '#3949ab';
+      ctx.beginPath();
+      ctx.arc(bx, by, 16, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = '#fff59d';
+      ctx.beginPath();
+      ctx.arc(bx - 1, by, 11, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = '#3949ab';
+      ctx.beginPath();
+      ctx.arc(bx + 4, by - 3, 9, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    // 2. Bright Cream & Wood Photo Collection Shelf Strip along Top Edge (Always Visible!)
+    const shelfBounceY = Math.sin(photoShelfBounce * Math.PI) * 5;
+    ctx.save();
+    ctx.translate(0, shelfBounceY);
+
+    ctx.fillStyle = 'rgba(255, 249, 230, 0.92)';
+    rRect(ctx, 116, 8, 1036, 70, 20);
+    ctx.fill();
+    ctx.strokeStyle = '#ffb74d';
+    ctx.lineWidth = 3.5;
+    ctx.stroke();
+
+    // Collection Emblem Icon on Left of Shelf (Cute soot-shocked face icon + camera flash star!)
+    const ix = 158, iy = 43;
+    ctx.fillStyle = '#ffe082';
+    ctx.beginPath();
+    ctx.arc(ix, iy, 25, 0, Math.PI * 2);
+    ctx.fill();
+    // Mini soot face emblem
+    ctx.fillStyle = '#383842';
+    ctx.beginPath();
+    ctx.arc(ix - 10, iy - 10, 6, 0, Math.PI * 2);
+    ctx.arc(ix + 10, iy - 10, 6, 0, Math.PI * 2);
+    ctx.arc(ix, iy + 2, 14, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = '#ffffff';
+    ctx.beginPath();
+    ctx.arc(ix - 5, iy + 1, 4.5, 0, Math.PI * 2);
+    ctx.arc(ix + 5, iy + 1, 4.5, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = '#111';
+    ctx.beginPath();
+    ctx.arc(ix - 5, iy + 1, 1.8, 0, Math.PI * 2);
+    ctx.arc(ix + 5, iy + 1, 1.8, 0, Math.PI * 2);
+    ctx.fill();
+    drawMiniStar(ix + 18, iy - 16, 7, '#ff6f00');
+
+    // Empty dotted Polaroid placeholders so child immediately sees it's a collection rack!
+    for (let s = 0; s < MAX_SHELF_SLOTS; s++) {
+      const pos = getShelfSlotPos(s);
+      ctx.fillStyle = 'rgba(255, 228, 181, 0.55)';
+      rRect(ctx, pos.x - 26, pos.y - 25, 52, 52, 7);
+      ctx.fill();
+      ctx.strokeStyle = 'rgba(230, 165, 90, 0.6)';
+      ctx.lineWidth = 1.8;
+      ctx.setLineDash([5, 4]);
+      ctx.stroke();
+      ctx.setLineDash([]);
+    }
+
+    ctx.restore();
+
+    // Draw Collected Soot-Shocked Animal Photos (flying from pop or hanging in slots!)
+    for (const ph of sootPhotos) {
+      const u = ph.flyT;
+      const ease = 1 - Math.pow(1 - u, 3);
+      const px = lerp(ph.sx, ph.tx, ease);
+      const py = lerp(ph.sy, ph.ty + shelfBounceY, ease) - Math.sin(u * Math.PI) * 65;
+      const flyScale = u < 1 ? 1 + Math.sin(u * Math.PI) * 0.55 : 1;
+      const swing = u >= 1 ? Math.sin(ph.swingPhase) * 0.06 : (1 - u) * 0.4;
+
+      ctx.save();
+      ctx.translate(px, py);
+      ctx.rotate(swing);
+      ctx.scale(flyScale, flyScale);
+
+      // Polaroid frame
+      ctx.fillStyle = ph.gold ? '#ffe066' : '#ffffff';
+      rRect(ctx, -27, -26, 54, 54, 6);
+      ctx.fill();
+      ctx.strokeStyle = ph.gold ? '#ff8f00' : '#bcaaa4';
+      ctx.lineWidth = 2.2;
+      ctx.stroke();
+
+      // Inner photo backdrop matching species scarf color!
+      ctx.fillStyle = ph.species.scarf || '#b3e5fc';
+      ctx.globalAlpha = 0.35;
+      ctx.fillRect(-22, -21, 44, 38);
+      ctx.globalAlpha = 1;
+
+      // Soot-covered shocked animal portrait!
+      ctx.fillStyle = '#34343d';
+      if (ph.species.id === 'rabbit') {
+        safeEllipse(ctx, -9, -15, 4, 9);
+        safeEllipse(ctx, 9, -15, 4, 9);
+        ctx.fill();
+      } else {
+        ctx.beginPath();
+        ctx.arc(-12, -11, 6, 0, Math.PI * 2);
+        ctx.arc(12, -11, 6, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.beginPath();
+      ctx.arc(0, -1, 15, 0, Math.PI * 2);
+      ctx.fill();
+
+      // Big wide white shocked cartoon eyes
+      ctx.fillStyle = '#ffffff';
+      ctx.beginPath();
+      ctx.arc(-6, -2, 5.2, 0, Math.PI * 2);
+      ctx.arc(6, -2, 5.2, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = '#111';
+      ctx.beginPath();
+      ctx.arc(-6, -2, 2.1, 0, Math.PI * 2);
+      ctx.arc(6, -2, 2.1, 0, Math.PI * 2);
+      ctx.fill();
+
+      // Surprised pink mouth
+      ctx.fillStyle = '#ff8a80';
+      ctx.beginPath();
+      ctx.arc(0, 7, 3.2, 0, Math.PI * 2);
+      ctx.fill();
+
+      if (ph.gold) {
+        drawMiniStar(18, 19, 6.5, '#ff6f00');
+      }
+
+      // Cute clothespin at top
+      ctx.fillStyle = '#e57373';
+      rRect(ctx, -4, -31, 8, 11, 3);
+      ctx.fill();
+
+      ctx.restore();
+    }
+  }
+
+  // --- ALWAYS-VISIBLE Bright Collection 2: Bottom-Right Torn Balloon Scrap Basket ---
+  function drawScrapBasketCollection() {
+    const bounceScale = 1 + Math.sin(scrapBasketBounce * Math.PI) * 0.1;
+
+    ctx.save();
+    ctx.translate(BASKET_X, BASKET_Y);
+    ctx.scale(bounceScale, 2 - bounceScale);
+
+    // Bright cream circular floor badge so the scrap corner stands out clearly on grass or night!
+    ctx.fillStyle = 'rgba(255, 249, 228, 0.9)';
+    ctx.beginPath();
+    safeEllipse(ctx, 0, 12, 118, 46);
+    ctx.fill();
+    ctx.strokeStyle = '#ffb74d';
+    ctx.lineWidth = 3.5;
+    ctx.stroke();
+
+    // Basket back rim
+    ctx.fillStyle = '#c98a4b';
+    ctx.beginPath();
+    safeEllipse(ctx, 0, -6, 92, 24);
+    ctx.fill();
+    ctx.strokeStyle = '#8d5b2c';
+    ctx.lineWidth = 3;
+    ctx.stroke();
+
+    ctx.restore();
+
+    // Draw all accumulated colorful balloon scraps (both flying in & piled high inside the basket!)
+    for (const sc of scrapPile) {
+      ctx.save();
+      ctx.translate(sc.x, sc.y + sc.hopY);
+      ctx.rotate(sc.rot);
+      ctx.fillStyle = sc.color;
+      ctx.strokeStyle = 'rgba(255,255,255,0.65)';
+      ctx.lineWidth = 1.6;
+      const s = sc.size;
+
+      if (sc.kind === 'neck') {
+        ctx.beginPath();
+        safeEllipse(ctx, 0, -s * 0.35, s * 0.6, s * 0.26);
+        ctx.fill();
+        ctx.stroke();
+        ctx.beginPath();
+        ctx.moveTo(-s * 0.5, -s * 0.3);
+        ctx.lineTo(s * 0.5, -s * 0.3);
+        ctx.lineTo(s * 0.72, s * 0.6);
+        ctx.lineTo(0, s * 0.28);
+        ctx.lineTo(-s * 0.68, s * 0.55);
+        ctx.closePath();
+        ctx.fill();
+        ctx.stroke();
+      } else if (sc.kind === 'curl') {
+        ctx.beginPath();
+        safeEllipse(ctx, 0, 0, s * 0.8, s * 0.42);
+        ctx.fill();
+        ctx.stroke();
+        ctx.fillStyle = sc.accent;
+        ctx.beginPath();
+        ctx.arc(s * 0.2, 0, s * 0.18, 0, Math.PI * 2);
+        ctx.fill();
+      } else {
+        ctx.beginPath();
+        ctx.moveTo(-s * 0.75, s * 0.45);
+        ctx.lineTo(0, -s * 0.75);
+        ctx.lineTo(s * 0.8, s * 0.28);
+        ctx.quadraticCurveTo(0, s * 0.68, -s * 0.75, s * 0.45);
+        ctx.closePath();
+        ctx.fill();
+        ctx.stroke();
+      }
+      ctx.restore();
+    }
+
+    // Woven Basket Front Wall & Cute Torn-Balloon Emblem Badge on Front!
+    ctx.save();
+    ctx.translate(BASKET_X, BASKET_Y);
+    ctx.scale(bounceScale, 2 - bounceScale);
+
+    ctx.fillStyle = '#e6a65d';
+    ctx.beginPath();
+    ctx.moveTo(-92, -4);
+    ctx.lineTo(-76, 36);
+    ctx.quadraticCurveTo(0, 52, 76, 36);
+    ctx.lineTo(92, -4);
+    ctx.quadraticCurveTo(0, 14, -92, -4);
+    ctx.closePath();
+    ctx.fill();
+    ctx.strokeStyle = '#9c6430';
+    ctx.lineWidth = 3;
+    ctx.stroke();
+
+    // Woven criss-cross stripes
+    ctx.strokeStyle = 'rgba(140, 85, 35, 0.35)';
+    ctx.lineWidth = 2.5;
+    for (let k = -3; k <= 3; k++) {
+      ctx.beginPath();
+      ctx.moveTo(k * 22 - 10, 2);
+      ctx.lineTo(k * 19 + 8, 38);
+      ctx.stroke();
+    }
+
+    // Front emblem badge showing a cute popped-balloon scrap icon!
+    ctx.fillStyle = '#fff8e1';
+    ctx.beginPath();
+    ctx.arc(0, 20, 18, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.strokeStyle = '#ff7043';
+    ctx.lineWidth = 2.5;
+    ctx.stroke();
+
+    ctx.fillStyle = '#ff5252';
+    ctx.beginPath();
+    ctx.moveTo(-9, 13);
+    ctx.lineTo(5, 10);
+    ctx.lineTo(10, 24);
+    ctx.lineTo(0, 20);
+    ctx.lineTo(-7, 27);
+    ctx.closePath();
+    ctx.fill();
+
+    ctx.restore();
+  }
+
+  function drawEffects() {
+    // Domino Chain Lightning / Soundwave Arcs connecting startled neighbor animals!
+    for (const ca of chainArcs) {
+      const p = ca.t / ca.maxT;
+      ctx.save();
+      ctx.globalAlpha = 1 - p;
+      ctx.strokeStyle = '#ffffff';
+      ctx.lineWidth = 9 * (1 - p * 0.5);
+      ctx.lineCap = 'round';
+      const mx = (ca.x1 + ca.x2) * 0.5 + Math.sin(globalTime * 60) * 10;
+      const my = Math.min(ca.y1, ca.y2) - 42;
+      ctx.beginPath();
+      ctx.moveTo(ca.x1, ca.y1);
+      ctx.quadraticCurveTo(mx, my, ca.x2, ca.y2);
+      ctx.stroke();
+
+      ctx.strokeStyle = ca.color;
+      ctx.lineWidth = 5 * (1 - p * 0.4);
+      ctx.beginPath();
+      ctx.moveTo(ca.x1, ca.y1);
+      ctx.quadraticCurveTo(mx, my, ca.x2, ca.y2);
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    // Expanding shockwave rings
+    for (const sw of shockwaves) {
+      ctx.save();
+      ctx.strokeStyle = sw.color;
+      ctx.globalAlpha = clamp(sw.alpha, 0, 1);
+      ctx.lineWidth = sw.width || 6;
+      ctx.beginPath();
+      ctx.arc(sw.x, sw.y, sw.r, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    // Cartoon soot puff clouds
+    for (const sc of sootClouds) {
+      const a = 1 - sc.life / sc.maxLife;
+      ctx.fillStyle = `rgba(70,70,80,${(a * 0.58).toFixed(3)})`;
+      ctx.beginPath();
+      ctx.arc(sc.x, sc.y, sc.r, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    // Confetti, stars & air puffs
+    for (const pt of particles) {
+      const a = 1 - pt.life / pt.maxLife;
+      ctx.save();
+      ctx.globalAlpha = clamp(a, 0, 1);
+      ctx.translate(pt.x, pt.y);
+      ctx.rotate(pt.rot);
+      if (pt.kind === 'star') {
+        drawMiniStar(0, 0, pt.size, pt.color);
+      } else if (pt.kind === 'puff') {
+        ctx.fillStyle = pt.color;
+        ctx.beginPath();
+        ctx.arc(0, 0, pt.size, 0, Math.PI * 2);
+        ctx.fill();
+      } else {
+        ctx.fillStyle = pt.color;
+        ctx.fillRect(-pt.size * 0.6, -pt.size * 0.35, pt.size * 1.2, pt.size * 0.7);
+      }
+      ctx.restore();
+    }
+  }
+
+  function render() {
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.translate(viewOffsetX, viewOffsetY);
+    ctx.scale(viewScale, viewScale);
+
+    const pal = getBlendedPalette();
+
+    drawSkyAndGround(pal);
+    drawTreesAndDecorationsBack(pal);
+    drawStallsAndFurniture(pal);
+
+    // Target rings & dotted drag guide drawn cleanly behind/around animals & balloon
+    drawPushGuides();
+
+    // Rival animals sorted by Y
+    const sortedAnimals = animals.slice().sort((a, b) => a.y - b.y);
+    for (const a of sortedAnimals) {
+      drawAnimal(a);
+    }
+
+    drawPlayerTableAndPump();
+    drawScrapBasketCollection();
+    drawActiveBalloon();
+    drawEffects();
+    drawTopCollectionShelfAndTimeDial();
+  }
+
+  function frame(now) {
+    const dt = Math.max(0, Math.min(0.05, (now - lastTime) / 1000));
+    lastTime = now;
+    update(dt);
+    render();
+    requestAnimationFrame(frame);
+  }
+
+  requestAnimationFrame(frame);
+})();
+</script>
+</body>
+</html>
