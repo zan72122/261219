@@ -1,0 +1,3221 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+<title>へたな まねっこ</title>
+<style>
+  * {
+    box-sizing: border-box;
+    margin: 0;
+    padding: 0;
+    user-select: none;
+    -webkit-user-select: none;
+    -webkit-touch-callout: none;
+  }
+  html, body {
+    width: 100%;
+    height: 100%;
+    overflow: hidden;
+    background: #2b213a;
+    touch-action: none;
+    font-family: "Hiragino Maru Gothic ProN", "Rounded Mplus 1c", "Yu Gothic", sans-serif;
+  }
+  #stageWrap {
+    width: 100vw;
+    height: 100vh;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    background: radial-gradient(circle at center, #3f3156 0%, #1d162b 100%);
+  }
+  canvas {
+    display: block;
+    max-width: 100vw;
+    max-height: 100vh;
+    box-shadow: 0 12px 44px rgba(0, 0, 0, 0.48);
+    border-radius: 10px;
+    touch-action: none;
+  }
+</style>
+</head>
+<body>
+<div id="stageWrap">
+  <canvas id="gameCanvas" width="1280" height="800"></canvas>
+</div>
+<script>
+(() => {
+  "use strict";
+
+  const canvas = document.getElementById("gameCanvas");
+  const ctx = canvas.getContext("2d");
+  const W = 1280;
+  const H = 800;
+
+  // Layout constants: Stage occupies y=0..672 (84%), bright lively audience pit occupies y=672..800 (16%)
+  const STAGE_BACK_Y = 508;
+  const STAGE_EDGE_Y = 672;
+
+  function resizeCanvas() {
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const winW = window.innerWidth;
+    const winH = window.innerHeight;
+    const scale = Math.min(winW / W, winH / H);
+    canvas.style.width = Math.floor(W * scale) + "px";
+    canvas.style.height = Math.floor(H * scale) + "px";
+    canvas.width = W * dpr;
+    canvas.height = H * dpr;
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  }
+  window.addEventListener("resize", resizeCanvas);
+  resizeCanvas();
+
+  document.addEventListener("touchmove", (e) => e.preventDefault(), { passive: false });
+
+  // Deterministic PRNG for decorative pattern consistency
+  function mulberry32(seed) {
+    let a = seed >>> 0;
+    return function() {
+      a |= 0;
+      a = (a + 0x6D2B79F5) | 0;
+      let t = Math.imul(a ^ (a >>> 15), 1 | a);
+      t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+      return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    };
+  }
+  const rng = mulberry32(20261219);
+
+  const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+  const lerp = (a, b, t) => a + (b - a) * t;
+  const lerpAngle = (a, b, t) => {
+    const diff = ((b - a + Math.PI * 3) % (Math.PI * 2)) - Math.PI;
+    return a + diff * t;
+  };
+
+  function roundRectPath(c, x, y, w, h, r) {
+    const rr = Math.min(r, w * 0.5, h * 0.5);
+    c.beginPath();
+    c.moveTo(x + rr, y);
+    c.arcTo(x + w, y, x + w, y + h, rr);
+    c.arcTo(x + w, y + h, x, y + h, rr);
+    c.arcTo(x, y + h, x, y, rr);
+    c.arcTo(x, y, x + w, y, rr);
+    c.closePath();
+  }
+
+  function drawStarShape(c, cx, cy, spikes, outerR, innerR) {
+    c.beginPath();
+    for (let i = 0; i < spikes * 2; i++) {
+      const r = i % 2 === 0 ? outerR : innerR;
+      const a = (i / (spikes * 2)) * Math.PI * 2 - Math.PI / 2;
+      const px = cx + Math.cos(a) * r;
+      const py = cy + Math.sin(a) * r;
+      if (i === 0) c.moveTo(px, py);
+      else c.lineTo(px, py);
+    }
+    c.closePath();
+  }
+
+  // =========================================================================
+  // Gentle WebAudio Synthesizer (No harsh burst noises; unlocked on 1st touch)
+  // =========================================================================
+  const Sound = {
+    ctx: null,
+    master: null,
+    muted: false,
+    ready: false,
+    lastStretchSound: 0,
+
+    init() {
+      if (this.ctx) {
+        if (this.ctx.state === "suspended") this.ctx.resume();
+        return;
+      }
+      const AC = window.AudioContext || window.webkitAudioContext;
+      if (!AC) return;
+      this.ctx = new AC();
+      const comp = this.ctx.createDynamicsCompressor();
+      comp.threshold.value = -18;
+      comp.ratio.value = 6;
+      this.master = this.ctx.createGain();
+      this.master.gain.value = 0.23;
+      this.master.connect(comp);
+      comp.connect(this.ctx.destination);
+      this.ready = true;
+    },
+
+    setMute(m) {
+      this.muted = m;
+      if (this.master && this.ctx) {
+        this.master.gain.setTargetAtTime(m ? 0.0001 : 0.23, this.ctx.currentTime, 0.05);
+      }
+    },
+
+    tone(freq, dur = 0.22, delay = 0, vol = 0.32, type = "sine", slideTo = null, pan = 0) {
+      if (!this.ready || this.muted) return;
+      const now = this.ctx.currentTime + delay;
+      const osc = this.ctx.createOscillator();
+      const gain = this.ctx.createGain();
+      osc.type = type;
+      osc.frequency.setValueAtTime(Math.max(40, freq), now);
+      if (slideTo) {
+        osc.frequency.exponentialRampToValueAtTime(Math.max(40, slideTo), now + dur * 0.85);
+      }
+      gain.gain.setValueAtTime(0.0001, now);
+      gain.gain.linearRampToValueAtTime(vol, now + 0.018);
+      gain.gain.exponentialRampToValueAtTime(0.0001, now + dur);
+
+      if (this.ctx.createStereoPanner) {
+        const panner = this.ctx.createStereoPanner();
+        panner.pan.setValueAtTime(clamp(pan, -0.9, 0.9), now);
+        osc.connect(gain);
+        gain.connect(panner);
+        panner.connect(this.master);
+      } else {
+        osc.connect(gain);
+        gain.connect(this.master);
+      }
+      osc.start(now);
+      osc.stop(now + dur + 0.03);
+    },
+
+    playBeat(step, stageIdx) {
+      const scales = [
+        [261.6, 329.6, 392.0, 523.2], // Morning C
+        [293.7, 370.0, 440.0, 587.3], // Noon D
+        [246.9, 311.1, 370.0, 493.9], // Evening warm
+        [329.6, 392.0, 493.9, 659.2]  // Night TV sparkly
+      ];
+      const sc = scales[stageIdx % 4];
+      if (step % 4 === 0) {
+        this.tone(sc[0] * 0.5, 0.19, 0, 0.2, "triangle");
+      } else if (step % 4 === 2) {
+        this.tone(sc[2] * 0.5, 0.15, 0, 0.15, "triangle");
+      }
+      if (step % 2 === 0) {
+        const note = sc[(step / 2) % sc.length];
+        this.tone(note, 0.17, 0, 0.1, "sine");
+      }
+    },
+
+    playTeacherCue() {
+      this.tone(523.25, 0.14, 0, 0.2, "sine");
+      this.tone(659.25, 0.18, 0.09, 0.22, "sine");
+      this.tone(783.99, 0.24, 0.18, 0.2, "triangle");
+    },
+
+    playStretch(amount) {
+      if (!this.ready || this.muted) return;
+      const t = performance.now();
+      if (t - this.lastStretchSound < 85) return;
+      this.lastStretchSound = t;
+      const f = 260 + clamp(amount, 0, 220) * 1.25;
+      this.tone(f, 0.09, 0, 0.11, "sine", f * 1.08, 0.15);
+    },
+
+    playSmugPose(variant) {
+      const base = 195 + (variant % 6) * 24;
+      this.tone(base, 0.26, 0, 0.3, "triangle", base * 1.55, 0.18);
+      this.tone(base * 2.02, 0.22, 0.07, 0.2, "sine", base * 2.38, 0.18);
+    },
+
+    playAwkwardTick() {
+      this.tone(880, 0.05, 0.18, 0.08, "sine", 760, 0);
+    },
+
+    playSoftClap(delay = 0, pan = 0, intensity = 0.5) {
+      if (!this.ready || this.muted) return;
+      const now = this.ctx.currentTime + delay;
+      const len = Math.floor(this.ctx.sampleRate * 0.052);
+      const buf = this.ctx.createBuffer(1, len, this.ctx.sampleRate);
+      const data = buf.getChannelData(0);
+      for (let i = 0; i < len; i++) {
+        const env = Math.sin((i / len) * Math.PI);
+        data[i] = (Math.random() * 2 - 1) * env * 0.45;
+      }
+      const src = this.ctx.createBufferSource();
+      src.buffer = buf;
+      const filter = this.ctx.createBiquadFilter();
+      filter.type = "bandpass";
+      filter.frequency.setValueAtTime(900 + Math.random() * 240, now);
+      filter.Q.value = 2.4;
+
+      const gain = this.ctx.createGain();
+      const v = clamp(0.05 + intensity * 0.1, 0.04, 0.16);
+      gain.gain.setValueAtTime(0.001, now);
+      gain.gain.linearRampToValueAtTime(v, now + 0.008);
+      gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.052);
+
+      src.connect(filter);
+      filter.connect(gain);
+      if (this.ctx.createStereoPanner) {
+        const p = this.ctx.createStereoPanner();
+        p.pan.setValueAtTime(clamp(pan, -0.9, 0.9), now);
+        gain.connect(p);
+        p.connect(this.master);
+      } else {
+        gain.connect(this.master);
+      }
+      src.start(now);
+    },
+
+    playMysteriousCheer(delay = 0) {
+      const notes = [392.0, 493.88, 587.33, 739.99, 880.0, 1046.5];
+      notes.forEach((f, idx) => {
+        this.tone(f, 0.52, delay + idx * 0.055, 0.18, "triangle", null, (idx - 2.5) * 0.25);
+      });
+    },
+
+    playShutter() {
+      this.tone(1120, 0.06, 0, 0.15, "sine", 780, -0.35);
+      this.tone(1520, 0.13, 0.05, 0.14, "triangle", null, -0.35);
+    },
+
+    playLandChime(pan = 0.45) {
+      this.tone(660, 0.12, 0, 0.12, "sine", 880, pan);
+    },
+
+    playStageUnlock() {
+      [523.25, 659.25, 783.99, 1046.5].forEach((n, i) => {
+        this.tone(n, 0.34, i * 0.08, 0.2, "triangle");
+      });
+    }
+  };
+
+  // =========================================================================
+  // 4 Time-of-Day Stages (Bright, Warm Audience Bands + Rich Stage Backdrops)
+  // =========================================================================
+  const STAGES = [
+    {
+      id: 0,
+      key: "morning",
+      skyTop: "#bae8ff",
+      skyBot: "#fff3c4",
+      wallTop: "#f9eedc",
+      wallBot: "#e5cbb0",
+      floorTop: "#eabfa0",
+      floorMid: "#dfa976",
+      floorBot: "#c58b56",
+      curtainA: "#7ec4e8",
+      curtainB: "#509bc7",
+      lightColor: "rgba(255, 248, 195, 0.22)",
+      pitTop: "#f6dfbe",
+      pitBot: "#dfbe95",
+      railColor: "#c89664"
+    },
+    {
+      id: 1,
+      key: "noon",
+      skyTop: "#64cfff",
+      skyBot: "#d2f7be",
+      wallTop: "#e6fae0",
+      wallBot: "#a5db96",
+      floorTop: "#f5cf86",
+      floorMid: "#e3b05f",
+      floorBot: "#c88f3d",
+      curtainA: "#ff9e66",
+      curtainB: "#e37234",
+      lightColor: "rgba(255, 255, 205, 0.24)",
+      pitTop: "#d2f2b8",
+      pitBot: "#a3d683",
+      railColor: "#7bb55c"
+    },
+    {
+      id: 2,
+      key: "evening",
+      skyTop: "#7a3b7e",
+      skyBot: "#ff9e6d",
+      wallTop: "#6d2f4b",
+      wallBot: "#a85258",
+      floorTop: "#cf7e53",
+      floorMid: "#b26038",
+      floorBot: "#8d4524",
+      curtainA: "#c93452",
+      curtainB: "#8f1b33",
+      lightColor: "rgba(255, 214, 130, 0.26)",
+      pitTop: "#e8a587",
+      pitBot: "#c7745c",
+      railColor: "#e6b35a"
+    },
+    {
+      id: 3,
+      key: "night_tv",
+      skyTop: "#1a2259",
+      skyBot: "#452b88",
+      wallTop: "#252c6e",
+      wallBot: "#3b2c7a",
+      floorTop: "#4f52a8",
+      floorMid: "#3b3e8a",
+      floorBot: "#292b66",
+      curtainA: "#7b4cf2",
+      curtainB: "#4e28bf",
+      lightColor: "rgba(130, 245, 255, 0.25)",
+      pitTop: "#6460b8",
+      pitBot: "#484294",
+      railColor: "#5ef2ff"
+    }
+  ];
+
+  // =========================================================================
+  // 12 Teacher Example Poses (>= 10 required)
+  // =========================================================================
+  const TEACHER_POSES = [
+    { id: 0, minStage: 0, minPhotos: 0, bodyY: -6, bodyRot: 0, headRot: 0, lArm: [-2.55, -2.7], rArm: [2.55, 2.7], lLeg: [-0.15, -0.05], rLeg: [0.15, 0.05], spin: false, cue: "banzai" },
+    { id: 1, minStage: 0, minPhotos: 0, bodyY: -10, bodyRot: 0.08, headRot: -0.08, lArm: [-1.6, -1.8], rArm: [1.6, 1.8], lLeg: [0.02, 0.0], rLeg: [1.15, 2.2], spin: false, cue: "oneleg" },
+    { id: 2, minStage: 0, minPhotos: 0, bodyY: -14, bodyRot: 0, headRot: 0.1, lArm: [-2.2, -1.2], rArm: [2.2, 1.2], lLeg: [-0.05, 0], rLeg: [0.45, -0.5], spin: true, cue: "spin" },
+    { id: 3, minStage: 0, minPhotos: 0, bodyY: 8, bodyRot: 0.35, headRot: 0.25, lArm: [-0.9, -0.4], rArm: [1.3, 1.9], lLeg: [-0.2, 0.1], rLeg: [0.35, 0.2], spin: false, cue: "bow" },
+    { id: 4, minStage: 1, minPhotos: 1, bodyY: -8, bodyRot: 0, headRot: 0, lArm: [-2.4, -1.55], rArm: [2.4, 1.55], lLeg: [-0.12, -0.1], rLeg: [0.12, 0.1], spin: false, cue: "heart" },
+    { id: 5, minStage: 1, minPhotos: 2, bodyY: -26, bodyRot: 0, headRot: -0.05, lArm: [-2.95, -3.05], rArm: [2.95, 3.05], lLeg: [-0.04, 0], rLeg: [0.04, 0], spin: false, cue: "rocket" },
+    { id: 6, minStage: 1, minPhotos: 2, bodyY: -12, bodyRot: 0, headRot: 0.06, lArm: [-2.15, -2.25], rArm: [2.15, 2.25], lLeg: [-0.72, -0.8], rLeg: [0.72, 0.8], spin: false, cue: "star" },
+    { id: 7, minStage: 2, minPhotos: 3, bodyY: -12, bodyRot: -0.1, headRot: 0.15, lArm: [-2.5, -1.9], rArm: [1.35, 0.9], lLeg: [-0.08, 0], rLeg: [0.22, 0.55], spin: false, cue: "swan" },
+    { id: 8, minStage: 2, minPhotos: 4, bodyY: -4, bodyRot: 0.34, headRot: 0.2, lArm: [-2.6, -2.0], rArm: [0.7, 0.5], lLeg: [-0.45, -0.4], rLeg: [0.3, 0.3], spin: false, cue: "stretch" },
+    { id: 9, minStage: 2, minPhotos: 5, bodyY: -10, bodyRot: -0.14, headRot: -0.1, lArm: [-0.8, -2.1], rArm: [2.65, 2.85], lLeg: [-0.38, -0.35], rLeg: [0.45, 0.2], spin: false, cue: "disco" },
+    { id: 10, minStage: 3, minPhotos: 6, bodyY: -8, bodyRot: 0.42, headRot: -0.18, lArm: [-1.7, -1.75], rArm: [1.55, 1.6], lLeg: [-0.05, 0], rLeg: [-1.45, -1.55], spin: false, cue: "arabesque" },
+    { id: 11, minStage: 3, minPhotos: 7, bodyY: -24, bodyRot: 0, headRot: 0, lArm: [-2.4, -2.6], rArm: [2.4, 2.6], lLeg: [-1.35, -1.45], rLeg: [1.35, 1.45], spin: false, cue: "finale" }
+  ];
+
+  // =========================================================================
+  // 14 Bear Misaligned Smug Poses (>= 10 required)
+  // =========================================================================
+  const BEAR_POSES = [
+    // 0: Tried Banzai -> sits down & shoots BOTH FEET high in V while arms fold smugly
+    { id: 0, bodyY: 36, bodyRot: -0.12, headRot: 0.14, lArm: [-0.7, 0.9], rArm: [0.7, -0.9], lLeg: [-2.5, -2.65], rLeg: [2.5, 2.65], sx: 1.08, sy: 0.92, ball: 0, earMul: 1, torsoMul: 1, smug: 0, zure: 2 },
+    // 1: Tried One-leg stand -> lopsided handstand balancing on one paw!
+    { id: 1, bodyY: -18, bodyRot: 2.95, headRot: -0.35, lArm: [-2.8, -2.9], rArm: [1.9, 1.3], lLeg: [-0.5, 0.4], rLeg: [0.9, 1.5], sx: 1, sy: 1, ball: 0, earMul: 1.1, torsoMul: 1, smug: 1, zure: 3 },
+    // 2: Tried Spin -> curls into a smug roly-poly ball!
+    { id: 2, bodyY: 28, bodyRot: 0.4, headRot: 0.2, lArm: [-0.6, 1.3], rArm: [0.6, -1.3], lLeg: [-1.2, 0.9], rLeg: [1.2, -0.9], sx: 1.16, sy: 0.86, ball: 1, earMul: 0.9, torsoMul: 0.82, smug: 2, zure: 2 },
+    // 3: Tried Bow -> dramatic backward limbo bridge!
+    { id: 3, bodyY: 16, bodyRot: -1.15, headRot: -0.7, lArm: [2.3, 2.7], rArm: [2.6, 2.9], lLeg: [-0.45, 0.3], rLeg: [0.35, 0.6], sx: 0.95, sy: 1.08, ball: 0, earMul: 1, torsoMul: 1.08, smug: 3, zure: 2 },
+    // 4: Tried Heart -> turns cheek & pops hip out making giant ear-heart!
+    { id: 4, bodyY: 8, bodyRot: 0.28, headRot: -0.35, lArm: [-2.2, -0.9], rArm: [0.6, 1.6], lLeg: [-0.4, 0.3], rLeg: [0.7, 0.1], sx: 1.14, sy: 0.94, ball: 0, earMul: 1.5, torsoMul: 1, smug: 1, zure: 2 },
+    // 5: Tried Rocket jump -> splats flat like a wide pancake frog!
+    { id: 5, bodyY: 46, bodyRot: 0, headRot: 0.08, lArm: [-1.6, -2.3], rArm: [1.6, 2.3], lLeg: [-1.55, -0.7], rLeg: [1.55, 0.7], sx: 1.28, sy: 0.74, ball: 0, earMul: 1.1, torsoMul: 0.85, smug: 0, zure: 3 },
+    // 6: Tried Star spread -> arms & legs tangled in a pretzel knot!
+    { id: 6, bodyY: 10, bodyRot: -0.22, headRot: 0.32, lArm: [1.3, 2.5], rArm: [-1.3, -2.5], lLeg: [0.85, -0.5], rLeg: [-0.85, 0.5], sx: 0.94, sy: 1.06, ball: 0, earMul: 1, torsoMul: 1, smug: 2, zure: 2 },
+    // 7: Tried Swan -> GIANT stretched airplane ears while standing pigeon-toed!
+    { id: 7, bodyY: -8, bodyRot: 0.05, headRot: -0.15, lArm: [-0.25, 0.4], rArm: [0.25, -0.4], lLeg: [0.35, -0.35], rLeg: [-0.35, 0.35], sx: 0.96, sy: 1.05, ball: 0, earMul: 2.35, torsoMul: 1, smug: 3, zure: 2 },
+    // 8: Tried Side Stretch -> lies sideways lounging on elbow like a model!
+    { id: 8, bodyY: 40, bodyRot: 1.42, headRot: -1.15, lArm: [-0.3, -1.7], rArm: [1.6, 2.5], lLeg: [0.1, 0.15], rLeg: [-0.45, 0.25], sx: 1.05, sy: 0.98, ball: 0, earMul: 1, torsoMul: 1.05, smug: 1, zure: 3 },
+    // 9: Tried Disco point -> points ONE BIG TOE skyward while scratching tummy!
+    { id: 9, bodyY: 6, bodyRot: -0.35, headRot: 0.25, lArm: [-0.5, 0.8], rArm: [0.5, -0.8], lLeg: [-0.08, 0], rLeg: [2.82, 2.95], sx: 1.02, sy: 1, ball: 0, earMul: 1, torsoMul: 1, smug: 0, zure: 2 },
+    // 10: Tried Arabesque -> rests chin on paws while hooking foot behind head!
+    { id: 10, bodyY: 14, bodyRot: 0.1, headRot: 0.18, lArm: [-1.8, -0.7], rArm: [1.8, 0.7], lLeg: [0.05, 0], rLeg: [2.95, 1.9], sx: 1.04, sy: 0.96, ball: 0, earMul: 1.1, torsoMul: 0.96, smug: 2, zure: 3 },
+    // 11: Tried Finale -> upside-down head-balance spinning top X!
+    { id: 11, bodyY: -8, bodyRot: 3.14, headRot: 0, lArm: [-1.45, -1.6], rArm: [1.45, 1.6], lLeg: [-2.35, -2.5], rLeg: [2.35, 2.5], sx: 1.04, sy: 0.96, ball: 0, earMul: 1.2, torsoMul: 1, smug: 3, zure: 3 },
+    // 12: Pulled torso way up -> super long accordion-stretched bear!
+    { id: 12, bodyY: -22, bodyRot: 0.06, headRot: -0.12, lArm: [-1.1, -0.3], rArm: [1.1, 0.3], lLeg: [-0.15, -0.1], rLeg: [0.15, 0.1], sx: 0.78, sy: 1.28, ball: 0, earMul: 1.15, torsoMul: 1.48, smug: 1, zure: 3 },
+    // 13: Wiggled sideways -> crooked funky octopus noodle dance!
+    { id: 13, bodyY: 4, bodyRot: -0.28, headRot: 0.42, lArm: [-2.3, -0.7], rArm: [0.9, 2.4], lLeg: [-0.9, 0.5], rLeg: [1.1, -0.4], sx: 1.08, sy: 0.95, ball: 0, earMul: 1.2, torsoMul: 1.05, smug: 0, zure: 2 }
+  ];
+
+  // =========================================================================
+  // Game State — Starts LIVE Immediately with ZERO Start Screen!
+  // =========================================================================
+  const state = {
+    time: 0,
+    stageIdx: 0,
+    maxUnlockedStage: 0,
+    stageTimer: 0,
+    stageDuration: 42,
+    transitionFlash: 0,
+    cameraFlash: 0,
+
+    beatTimer: 0,
+    beatStep: 0,
+    bpm: 106,
+
+    // Positions (Centered between Left Photo Easel x=150 and Right Flower Stand x=1125)
+    teacherX: 465,
+    teacherY: 472,
+    bearX: 795,
+    bearY: 476,
+
+    // Teacher state
+    teacherPoseIdx: 0,
+    teacherSwitchTimer: 0,
+    teacherCurr: {
+      bodyY: -6, bodyRot: 0, headRot: 0,
+      lArm: [-2.55, -2.7], rArm: [2.55, 2.7],
+      lLeg: [-0.15, -0.05], rLeg: [0.15, 0.05]
+    },
+    teacherSpinAngle: 0,
+    teacherShock: 0,
+
+    // Bear state
+    bearMode: "idle", // "idle", "dragging", "awkward", "basking"
+    bearPoseIdx: 0,
+    bearModeTimer: 0,
+    bearCurr: {
+      bodyY: 0, bodyRot: 0, headRot: 0,
+      lArm: [-0.45, -0.35], rArm: [0.45, 0.35],
+      lLeg: [-0.14, -0.05], rLeg: [0.14, 0.05],
+      sx: 1, sy: 1, ball: 0, earMul: 1, torsoMul: 1
+    },
+    smugSparkle: 0,
+    smugVariant: 0,
+    lastResultBigCheer: false,
+    pendingZureScore: 2,
+
+    // Costume accumulation (0..5)
+    unlockedCostume: 0,
+    activeCostume: 0,
+
+    // Drag state
+    drag: {
+      active: false,
+      pointerId: null,
+      part: null,
+      startX: 0,
+      startY: 0,
+      currX: 0,
+      currY: 0,
+      dx: 0,
+      dy: 0
+    },
+
+    // Accumulation (A): Stage-Left Photo Easel Board + Album
+    photos: [],
+    collectedPoseSet: new Set(),
+    flyingPhotos: [], // Animated large Polaroid flying to Stage-Left Photo Board!
+    boardBounce: 0,
+    albumOpen: false,
+    selectedPhotoIdx: -1,
+
+    // Accumulation (B): Stage-Right Flower Mountain Wagon + Confetti
+    flyingBouquets: [],
+    pileBouquets: [], // Stacked pyramid on stage-right flower stand + apron!
+    pileBounce: 0,
+    confetti: [],
+    floorConfetti: [],
+
+    // Chain reaction wave visual
+    waveRipples: [],
+
+    // Background living visitors
+    visitors: [],
+    visitorTimer: 3,
+
+    // 16 Lively Audience Spectators in compact bright pit (y=672..800)
+    audience: []
+  };
+
+  const SPECIES = ["cat", "dog", "bunny", "frog", "owl", "panda", "fox", "penguin", "koala"];
+  const FUR_COLORS = ["#f8c58c", "#dfa77e", "#f9dce8", "#92de97", "#b8a1d9", "#f4f4f6", "#f59362", "#88b5e6", "#c6cfd9"];
+
+  function initAudience() {
+    state.audience = [];
+    // Back row: 7 spectators (y=720)
+    for (let i = 0; i < 7; i++) {
+      const spIdx = (i * 2 + 1) % SPECIES.length;
+      state.audience.push({
+        id: i,
+        row: 0,
+        baseX: 165 + i * 158,
+        baseY: 724,
+        species: SPECIES[spIdx],
+        color: FUR_COLORS[spIdx],
+        outfitHue: (i * 51 + 20) % 360,
+        scale: 0.84,
+        idlePhase: rng() * Math.PI * 2,
+        swaySpeed: 2.0 + rng() * 1.1,
+        clapAmbient: i % 3 === 0 ? 1 : 0,
+        ambientTimer: 1.5 + rng() * 4,
+        lookDir: 0,
+        blinkPhase: rng() * 10,
+        reactDelay: -1,
+        reactTimer: 0,
+        reactType: "none",
+        bubble: ""
+      });
+    }
+    // Front row: 9 spectators (y=766) -> Total 16 spectators (>= 12 required)
+    for (let i = 0; i < 9; i++) {
+      const spIdx = (i * 3) % SPECIES.length;
+      state.audience.push({
+        id: 7 + i,
+        row: 1,
+        baseX: 100 + i * 135,
+        baseY: 768,
+        species: SPECIES[spIdx],
+        color: FUR_COLORS[(spIdx + 2) % FUR_COLORS.length],
+        outfitHue: (i * 39 + 140) % 360,
+        scale: 0.96,
+        idlePhase: rng() * Math.PI * 2,
+        swaySpeed: 2.1 + rng() * 1.2,
+        clapAmbient: i % 2 === 0 ? 1 : 0,
+        ambientTimer: 1.0 + rng() * 4,
+        lookDir: 0,
+        blinkPhase: rng() * 10,
+        reactDelay: -1,
+        reactTimer: 0,
+        reactType: "none",
+        bubble: ""
+      });
+    }
+  }
+  initAudience();
+
+  const motes = Array.from({ length: 24 }, () => ({
+    x: rng() * W,
+    y: 90 + rng() * 460,
+    r: 2 + rng() * 3.5,
+    vx: -7 + rng() * 14,
+    vy: -9 - rng() * 12,
+    alpha: 0.22 + rng() * 0.4,
+    phase: rng() * Math.PI * 2
+  }));
+
+  // =========================================================================
+  // Stage Left Photo Board Slots & Stage Right Bouquet Mountain Slots
+  // =========================================================================
+  // Stage-Left Photo Easel Board centered at x=148, y=385 (holds visible pinned photos!)
+  function getPhotoBoardSlot(index) {
+    // Arrange visibly in a 3-column x 4-row display grid on the easel board; wraps cleanly with slight offset as stack grows!
+    const layer = Math.floor(index / 12);
+    const slot = index % 12;
+    const col = slot % 3;
+    const row = Math.floor(slot / 3);
+    const jitterX = ((index * 17) % 7) - 3;
+    const jitterY = ((index * 23) % 7) - 3;
+    return {
+      x: 92 + col * 56 + jitterX + Math.min(layer, 3) * 2,
+      y: 282 + row * 60 + jitterY - Math.min(layer, 3) * 2
+    };
+  }
+
+  // Stage-Right Flower Cart & Mountain centered around x=1122, y=545 (stacks upward into a lush pyramid!)
+  function getBouquetPileSlot(index) {
+    // Pyramid rows: row 0 has 5 bouquets across cart, row 1 has 4, row 2 has 5, stacking upward clearly!
+    const rowPattern = [5, 4, 5, 4, 3, 4, 3, 2];
+    let rem = index;
+    let row = 0;
+    while (rem >= rowPattern[row % rowPattern.length]) {
+      rem -= rowPattern[row % rowPattern.length];
+      row++;
+    }
+    const colsInRow = rowPattern[row % rowPattern.length];
+    const spanWidth = (colsInRow - 1) * 34;
+    const startX = 1124 - spanWidth * 0.5;
+    const jitterX = ((index * 19) % 9) - 4;
+    const clampedRow = Math.min(row, 8);
+    return {
+      x: clamp(startX + rem * 34 + jitterX, 1028, 1218),
+      y: 548 - clampedRow * 24 + ((index * 13) % 5)
+    };
+  }
+
+  // =========================================================================
+  // Core Mechanics: Teacher Poses, Misaligned Bear Poses, Instant Snapshot & Bouquet Flight
+  // =========================================================================
+  function getAvailableTeacherPoses() {
+    const nPhotos = state.photos.length;
+    const list = TEACHER_POSES.filter(
+      (p) => p.minStage <= state.maxUnlockedStage || p.minPhotos <= nPhotos
+    );
+    return list.length > 0 ? list : [TEACHER_POSES[0]];
+  }
+
+  function pickNextTeacherPose(playSound = true) {
+    const pool = getAvailableTeacherPoses();
+    if (pool.length <= 1) {
+      state.teacherPoseIdx = pool[0].id;
+      return;
+    }
+    let next = pool[Math.floor(Math.random() * pool.length)].id;
+    if (next === state.teacherPoseIdx) {
+      const idx = pool.findIndex((p) => p.id === next);
+      next = pool[(idx + 1) % pool.length].id;
+    }
+    state.teacherPoseIdx = next;
+    if (playSound && state.bearMode === "idle") {
+      Sound.playTeacherCue();
+    }
+  }
+
+  function chooseMisalignedBearPose(part, dx, dy) {
+    const dist = Math.hypot(dx, dy);
+    const tPose = state.teacherPoseIdx;
+    const candidates = [];
+
+    if (part === "lArm" || part === "rArm") {
+      if (dy < -30) candidates.push(0, 7, 9);
+      else if (dy > 30) candidates.push(5, 3, 1);
+      else candidates.push(6, 4, 13);
+    } else if (part === "lLeg" || part === "rLeg") {
+      if (dy < -28) candidates.push(1, 10, 11);
+      else candidates.push(5, 8, 2);
+    } else if (part === "head") {
+      if (dy < -30) candidates.push(12, 7, 11);
+      else if (dy > 28) candidates.push(2, 3, 5);
+      else candidates.push(4, 10, 8);
+    } else {
+      if (dist > 60 && Math.abs(dx) > Math.abs(dy)) candidates.push(2, 8, 13);
+      else if (dy < -40) candidates.push(12, 0, 11);
+      else candidates.push(tPose % BEAR_POSES.length, (tPose + 5) % BEAR_POSES.length, 2, 0);
+    }
+
+    const foilMap = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11];
+    if (foilMap[tPose] !== undefined) candidates.unshift(foilMap[tPose]);
+
+    const uncollected = candidates.filter((id) => !state.collectedPoseSet.has(id));
+    let chosen;
+    if (uncollected.length > 0 && Math.random() < 0.8) {
+      chosen = uncollected[Math.floor(Math.random() * uncollected.length)];
+    } else {
+      chosen = candidates[Math.floor(Math.random() * candidates.length)];
+    }
+    if (chosen === state.bearPoseIdx && BEAR_POSES.length > 1) {
+      chosen = (chosen + 1 + Math.floor(Math.random() * 4)) % BEAR_POSES.length;
+    }
+    return chosen;
+  }
+
+  function triggerSmugPose(part, dx, dy) {
+    const dragMag = Math.hypot(dx, dy);
+    const poseId = chooseMisalignedBearPose(part, dx, dy);
+    const bp = BEAR_POSES[poseId];
+
+    state.bearPoseIdx = poseId;
+    state.bearMode = "awkward";
+    state.bearModeTimer = 0.45; // Crisp Rhythm-Heaven comedic freeze!
+    state.smugSparkle = 1.0;
+    state.smugVariant = bp.smug;
+    state.teacherShock = 1.35;
+
+    // Immediately snap bear pose so the photo captures the exact misaligned smug pose!
+    state.bearCurr.bodyY = bp.bodyY;
+    state.bearCurr.bodyRot = bp.bodyRot;
+    state.bearCurr.headRot = bp.headRot;
+    state.bearCurr.lArm = [bp.lArm[0], bp.lArm[1]];
+    state.bearCurr.rArm = [bp.rArm[0], bp.rArm[1]];
+    state.bearCurr.lLeg = [bp.lLeg[0], bp.lLeg[1]];
+    state.bearCurr.rLeg = [bp.rLeg[0], bp.rLeg[1]];
+    state.bearCurr.sx = bp.sx;
+    state.bearCurr.sy = bp.sy;
+    state.bearCurr.ball = bp.ball;
+    state.bearCurr.earMul = bp.earMul || 1;
+    state.bearCurr.torsoMul = bp.torsoMul || 1;
+
+    const dragBonus = dragMag > 85 ? 1 : 0;
+    const zureScore = clamp(bp.zure + dragBonus, 1, 4);
+    const isBigCheer = Math.random() < (0.32 + (zureScore >= 3 ? 0.16 : 0));
+    state.lastResultBigCheer = isBigCheer;
+    state.pendingZureScore = zureScore;
+
+    Sound.playSmugPose(poseId);
+    Sound.playAwkwardTick();
+
+    // GUARANTEE 1 Polaroid snapshot immediately on EVERY smug pose, flying visibly to Stage-Left Photo Easel!
+    capturePosePhotoImmediate(bp);
+  }
+
+  function capturePosePhotoImmediate(poseRef) {
+    const snap = document.createElement("canvas");
+    snap.width = 140;
+    snap.height = 140;
+    const sctx = snap.getContext("2d");
+
+    const st = STAGES[state.stageIdx];
+    const grad = sctx.createLinearGradient(0, 0, 0, 140);
+    grad.addColorStop(0, st.skyTop);
+    grad.addColorStop(1, st.floorTop);
+    sctx.fillStyle = grad;
+    sctx.fillRect(0, 0, 140, 140);
+
+    // Celebratory starburst inside snapshot
+    sctx.fillStyle = "rgba(255, 255, 255, 0.36)";
+    sctx.beginPath();
+    for (let i = 0; i < 16; i++) {
+      const a = (i / 16) * Math.PI * 2;
+      const r = i % 2 === 0 ? 66 : 30;
+      const px = 70 + Math.cos(a) * r;
+      const py = 74 + Math.sin(a) * r;
+      if (i === 0) sctx.moveTo(px, py);
+      else sctx.lineTo(px, py);
+    }
+    sctx.closePath();
+    sctx.fill();
+
+    sctx.save();
+    sctx.translate(70, 80);
+    sctx.scale(0.44, 0.44);
+    drawBearCharacter(sctx, 0, 0, poseRef, true, state.smugVariant, state.activeCostume);
+    sctx.restore();
+
+    state.cameraFlash = 0.75;
+    Sound.playShutter();
+
+    const idx = state.photos.length;
+    const slot = getPhotoBoardSlot(idx);
+    const photoObj = {
+      id: idx + 1,
+      canvas: snap,
+      poseId: state.bearPoseIdx,
+      stageIdx: state.stageIdx,
+      tilt: ((idx * 37) % 11 - 5) * 0.035,
+      x: slot.x,
+      y: slot.y,
+      landed: false
+    };
+    state.photos.push(photoObj);
+    state.collectedPoseSet.add(state.bearPoseIdx);
+
+    // Large eye-catching Polaroid flight: pauses briefly near Bear, then arcs across stage to Left Easel!
+    state.flyingPhotos.push({
+      photo: photoObj,
+      sx: state.bearX,
+      sy: state.bearY - 36,
+      x: state.bearX,
+      y: state.bearY - 36,
+      tx: slot.x,
+      ty: slot.y,
+      t: 0,
+      holdDur: 0.24,
+      dur: 0.92
+    });
+
+    checkAccumulationUnlocks();
+  }
+
+  function triggerAudienceChainReaction() {
+    const isBig = state.lastResultBigCheer;
+    const zure = state.pendingZureScore || 2;
+
+    // Sort spectators by proximity to Bear (x = state.bearX) for visible ripple wave!
+    const sorted = [...state.audience].sort((a, b) => {
+      const da = Math.abs(a.baseX - state.bearX) + (1 - a.row) * 45;
+      const db = Math.abs(b.baseX - state.bearX) + (1 - b.row) * 45;
+      return da - db;
+    });
+
+    if (sorted.length > 0) {
+      state.waveRipples.push({
+        x: sorted[0].baseX,
+        y: sorted[0].baseY - 18,
+        r: 22,
+        maxR: isBig ? 1050 : 380 + zure * 170,
+        color: isBig ? "rgba(255, 230, 95, 0.7)" : "rgba(255, 255, 255, 0.58)",
+        alpha: 1
+      });
+    }
+
+    const reachCount = isBig ? sorted.length : clamp(5 + zure * 3, 7, sorted.length);
+    if (isBig) {
+      Sound.playMysteriousCheer(0.05);
+    }
+
+    sorted.forEach((spec, rank) => {
+      if (rank >= reachCount) return;
+      const delay = rank * (isBig ? 0.042 : 0.068);
+      spec.reactDelay = delay;
+      spec.reactTimer = isBig ? 2.5 : 1.75;
+      spec.reactType = isBig ? "cheer" : "awkward";
+
+      const awkwardBubbles = ["？", "…", "！", "♪", "💧"];
+      const cheerBubbles = ["★", "♥", "！！", "✨", "♪"];
+      spec.bubble = isBig
+        ? cheerBubbles[rank % cheerBubbles.length]
+        : awkwardBubbles[rank % awkwardBubbles.length];
+
+      const pan = ((spec.baseX / W) - 0.5) * 1.6;
+      Sound.playSoftClap(delay + 0.02, pan, isBig ? 0.88 : 0.36);
+      if (isBig || rank % 2 === 0) {
+        Sound.playSoftClap(delay + 0.16, pan, isBig ? 0.82 : 0.28);
+      }
+    });
+
+    // GUARANTEE 2 to 5 Bouquets ALWAYS fly from cheering audience seats onto Stage-Right Flower Mountain!
+    const guaranteedBouquets = isBig ? 5 : clamp(1 + zure, 2, 3);
+    for (let b = 0; b < guaranteedBouquets; b++) {
+      const thrower = sorted[Math.min(b * 2, sorted.length - 1)];
+      const launchDelay = b * 0.11;
+      spawnBouquetToStageRight(thrower.baseX, thrower.baseY - 26, isBig, launchDelay);
+    }
+
+    // Confetti burst
+    const confettiCount = isBig ? 42 : 12 + zure * 5;
+    for (let i = 0; i < confettiCount; i++) {
+      spawnConfetti(isBig);
+    }
+  }
+
+  function spawnBouquetToStageRight(sx, sy, isBig, delaySec = 0) {
+    const futureIndex = state.pileBouquets.length + state.flyingBouquets.length;
+    const slot = getBouquetPileSlot(futureIndex);
+    const hues = [342, 42, 198, 285, 18, 318];
+    state.flyingBouquets.push({
+      delay: delaySec,
+      sx,
+      sy,
+      x: sx,
+      y: sy,
+      tx: slot.x,
+      ty: slot.y,
+      t: 0,
+      dur: 0.78 + (futureIndex % 3) * 0.08,
+      peak: 180 + (futureIndex % 4) * 28,
+      rot: (Math.random() - 0.5) * 0.8,
+      vRot: (Math.random() < 0.5 ? -1 : 1) * (4.5 + Math.random() * 3),
+      hue: hues[futureIndex % hues.length],
+      scale: isBig ? 1.18 : 1.06
+    });
+  }
+
+  function spawnConfetti(isBig) {
+    const x = 420 + Math.random() * 760;
+    const y = isBig ? 90 + Math.random() * 140 : 500 + Math.random() * 90;
+    const vy = isBig ? 45 + Math.random() * 85 : -190 - Math.random() * 115;
+    const palette = ["#ff6b9d", "#ffd93d", "#6bcb77", "#4d96ff", "#c77dff", "#ff9f43"];
+    state.confetti.push({
+      x, y,
+      vx: (Math.random() - 0.5) * 140,
+      vy,
+      rot: Math.random() * Math.PI * 2,
+      vRot: (Math.random() - 0.5) * 9,
+      color: palette[Math.floor(Math.random() * palette.length)],
+      w: 8 + Math.random() * 6,
+      h: 5 + Math.random() * 5,
+      landY: 525 + Math.random() * 118
+    });
+  }
+
+  function checkAccumulationUnlocks() {
+    const count = state.photos.length;
+    // Unlock new bear costume piece every 2 photos!
+    const newCostume = clamp(Math.floor(count / 2), 0, 5);
+    if (newCostume > state.unlockedCostume) {
+      state.unlockedCostume = newCostume;
+      state.activeCostume = newCostume;
+      Sound.playStageUnlock();
+    }
+
+    // Every 3 photos unlocks and advances to the next stage!
+    const photoStage = clamp(Math.floor(count / 3), 0, 3);
+    if (photoStage > state.maxUnlockedStage) {
+      advanceToStage(photoStage);
+    }
+  }
+
+  function advanceToStage(nextIdx) {
+    const clamped = clamp(nextIdx, 0, 3);
+    if (clamped > state.maxUnlockedStage) {
+      state.maxUnlockedStage = clamped;
+    }
+    if (state.stageIdx !== clamped) {
+      state.stageIdx = clamped;
+      state.stageTimer = 0;
+      state.transitionFlash = 0.85;
+      Sound.playStageUnlock();
+      pickNextTeacherPose(false);
+    }
+  }
+
+  // =========================================================================
+  // Character Drawing: Teacher & Bear (Plus Mirror Reflections for Stage 0!)
+  // =========================================================================
+  function drawLimb(c, x, y, a1, a2, len1, len2, thick, color, pawColor) {
+    const ex = x + Math.sin(a1) * len1;
+    const ey = y + Math.cos(a1) * len1;
+    const hx = ex + Math.sin(a2) * len2;
+    const hy = ey + Math.cos(a2) * len2;
+
+    c.lineCap = "round";
+    c.lineJoin = "round";
+    c.strokeStyle = color;
+    c.lineWidth = thick;
+    c.beginPath();
+    c.moveTo(x, y);
+    c.lineTo(ex, ey);
+    c.lineTo(hx, hy);
+    c.stroke();
+
+    c.fillStyle = pawColor || color;
+    c.beginPath();
+    c.arc(hx, hy, thick * 0.56, 0, Math.PI * 2);
+    c.fill();
+  }
+
+  function drawTeacher(c, x, y, scaleMul = 1, isReflection = false) {
+    const p = state.teacherCurr;
+    const beatBounce = Math.sin(state.time * ((state.bpm / 60) * Math.PI)) * 4.5;
+    const spinScaleX = Math.cos(state.teacherSpinAngle);
+
+    c.save();
+    c.translate(x, y);
+    c.scale(scaleMul, scaleMul);
+
+    if (!isReflection) {
+      c.fillStyle = "rgba(35, 18, 28, 0.22)";
+      c.beginPath();
+      c.ellipse(0, 108, 56, 14, 0, 0, Math.PI * 2);
+      c.fill();
+    }
+
+    c.translate(0, p.bodyY + beatBounce);
+    c.rotate(p.bodyRot);
+    const sx = Math.abs(spinScaleX) < 0.22 ? 0.22 * Math.sign(spinScaleX || 1) : spinScaleX;
+    c.scale(sx, 1);
+
+    drawLimb(c, -16, 36, p.lLeg[0], p.lLeg[1], 36, 34, 15, "#fff8f2", "#ff7aa2");
+    drawLimb(c, 16, 36, p.rLeg[0], p.rLeg[1], 36, 34, 15, "#fff8f2", "#ff7aa2");
+
+    // Leotard
+    c.fillStyle = "#ff759f";
+    c.beginPath();
+    c.moveTo(-36, 34);
+    c.quadraticCurveTo(0, 52, 36, 34);
+    c.lineTo(22, -24);
+    c.lineTo(-22, -24);
+    c.closePath();
+    c.fill();
+
+    // Tutu frill
+    c.fillStyle = "rgba(255, 226, 238, 0.94)";
+    c.beginPath();
+    c.ellipse(0, 32, 46, 13, 0, 0, Math.PI * 2);
+    c.fill();
+
+    drawLimb(c, -22, -18, p.lArm[0], p.lArm[1], 34, 32, 13, "#fff8f2", "#fff8f2");
+    drawLimb(c, 22, -18, p.rArm[0], p.rArm[1], 34, 32, 13, "#fff8f2", "#fff8f2");
+
+    // Head & bunny ears
+    c.save();
+    c.translate(0, -48);
+    c.rotate(p.headRot);
+
+    const earSway = Math.sin(state.time * 3.2) * 0.06;
+    for (const s of [-1, 1]) {
+      c.save();
+      c.translate(s * 13, -22);
+      c.rotate(s * (0.14 + earSway));
+      c.fillStyle = "#fff8f2";
+      c.beginPath();
+      c.ellipse(0, -26, 9, 29, 0, 0, Math.PI * 2);
+      c.fill();
+      c.fillStyle = "#ffb3c8";
+      c.beginPath();
+      c.ellipse(0, -25, 4.5, 20, 0, 0, Math.PI * 2);
+      c.fill();
+      c.restore();
+    }
+
+    c.fillStyle = "#ffd84d";
+    c.beginPath();
+    c.arc(0, -31, 7, 0, Math.PI * 2);
+    c.fill();
+
+    c.fillStyle = "#fff8f2";
+    c.beginPath();
+    c.arc(0, 0, 30, 0, Math.PI * 2);
+    c.fill();
+
+    c.fillStyle = "rgba(255, 140, 170, 0.45)";
+    c.beginPath();
+    c.arc(-17, 6, 6, 0, Math.PI * 2);
+    c.arc(17, 6, 6, 0, Math.PI * 2);
+    c.fill();
+
+    if (state.teacherShock > 0.1) {
+      c.fillStyle = "#2d1e2f";
+      c.beginPath();
+      c.arc(-10, -2, 3.3, 0, Math.PI * 2);
+      c.arc(10, -2, 3.3, 0, Math.PI * 2);
+      c.fill();
+      c.strokeStyle = "#2d1e2f";
+      c.lineWidth = 2.2;
+      c.beginPath();
+      c.arc(0, 9, 3.5, 0, Math.PI * 2);
+      c.stroke();
+      c.fillStyle = "#7bd5ff";
+      c.beginPath();
+      c.moveTo(26, -16);
+      c.quadraticCurveTo(32, -6, 26, -3);
+      c.quadraticCurveTo(20, -6, 26, -16);
+      c.fill();
+    } else {
+      c.strokeStyle = "#3a2538";
+      c.lineWidth = 2.6;
+      c.lineCap = "round";
+      c.beginPath();
+      c.arc(-10, -2, 5, Math.PI * 1.1, Math.PI * 1.9);
+      c.stroke();
+      c.beginPath();
+      c.arc(10, -2, 5, Math.PI * 1.1, Math.PI * 1.9);
+      c.stroke();
+      c.beginPath();
+      c.arc(0, 7, 5, 0.15, Math.PI - 0.15);
+      c.stroke();
+    }
+
+    c.restore();
+    c.restore();
+  }
+
+  function drawBearCharacter(c, x, y, p, isSmug, smugType, costumeLv, scaleMul = 1, isReflection = false) {
+    const breath = isSmug ? 0 : Math.sin(state.time * 2.7) * 3.5;
+    c.save();
+    c.translate(x, y);
+    c.scale(scaleMul, scaleMul);
+
+    if (!isReflection) {
+      c.fillStyle = "rgba(35, 18, 28, 0.24)";
+      c.beginPath();
+      c.ellipse(0, 114, 66 * p.sx, 16, 0, 0, Math.PI * 2);
+      c.fill();
+    }
+
+    c.translate(0, p.bodyY + breath);
+    c.rotate(p.bodyRot);
+    c.scale(p.sx, p.sy);
+
+    if (costumeLv >= 3) {
+      c.fillStyle = "#e63956";
+      c.beginPath();
+      c.moveTo(-26, -32);
+      c.quadraticCurveTo(-58, 28, -42, 62);
+      c.lineTo(42, 62);
+      c.quadraticCurveTo(58, 28, 26, -32);
+      c.closePath();
+      c.fill();
+    }
+
+    const fur = "#bf7e47";
+    const darkFur = "#9c6132";
+    const belly = "#f6dab0";
+    const tMul = p.torsoMul || 1;
+
+    if (p.ball > 0.5) {
+      c.fillStyle = fur;
+      c.beginPath();
+      c.arc(0, 12, 56, 0, Math.PI * 2);
+      c.fill();
+      c.fillStyle = belly;
+      c.beginPath();
+      c.arc(6, 16, 34, 0, Math.PI * 2);
+      c.fill();
+      c.fillStyle = darkFur;
+      for (const a of [-2.2, -0.7, 0.8, 2.3]) {
+        c.beginPath();
+        c.arc(Math.cos(a) * 52, 12 + Math.sin(a) * 48, 13, 0, Math.PI * 2);
+        c.fill();
+      }
+    } else {
+      drawLimb(c, -22, 36 * tMul, p.lLeg[0], p.lLeg[1], 34, 32, 21, darkFur, fur);
+      drawLimb(c, 22, 36 * tMul, p.rLeg[0], p.rLeg[1], 34, 32, 21, darkFur, fur);
+
+      c.fillStyle = fur;
+      c.beginPath();
+      c.ellipse(0, 4, 48, 52 * tMul, 0, 0, Math.PI * 2);
+      c.fill();
+
+      c.fillStyle = belly;
+      c.beginPath();
+      c.ellipse(0, 9, 31, 35 * tMul, 0, 0, Math.PI * 2);
+      c.fill();
+
+      if (costumeLv >= 5) {
+        c.fillStyle = "#5e4ae3";
+        c.beginPath();
+        c.moveTo(-42, -24);
+        c.lineTo(-16, -28);
+        c.lineTo(-18, 34);
+        c.lineTo(-46, 26);
+        c.closePath();
+        c.fill();
+        c.beginPath();
+        c.moveTo(42, -24);
+        c.lineTo(16, -28);
+        c.lineTo(18, 34);
+        c.lineTo(46, 26);
+        c.closePath();
+        c.fill();
+        c.fillStyle = "#ffd93d";
+        c.beginPath();
+        c.arc(-30, 2, 5, 0, Math.PI * 2);
+        c.arc(30, 2, 5, 0, Math.PI * 2);
+        c.fill();
+      }
+
+      if (costumeLv >= 1) {
+        c.fillStyle = "rgba(255, 130, 190, 0.88)";
+        c.beginPath();
+        c.ellipse(0, 34 * tMul, 56, 15, 0, 0, Math.PI * 2);
+        c.fill();
+        c.strokeStyle = "#fff0f6";
+        c.lineWidth = 2;
+        c.stroke();
+      }
+
+      if (costumeLv >= 3) {
+        c.fillStyle = "#ff3b5c";
+        c.beginPath();
+        c.moveTo(0, -30 * tMul);
+        c.lineTo(-16, -39 * tMul);
+        c.lineTo(-16, -21 * tMul);
+        c.closePath();
+        c.moveTo(0, -30 * tMul);
+        c.lineTo(16, -39 * tMul);
+        c.lineTo(16, -21 * tMul);
+        c.closePath();
+        c.fill();
+        c.fillStyle = "#ffd166";
+        c.beginPath();
+        c.arc(0, -30 * tMul, 5, 0, Math.PI * 2);
+        c.fill();
+      }
+
+      drawLimb(c, -34, -20 * tMul, p.lArm[0], p.lArm[1], 34, 30, 19, fur, darkFur);
+      drawLimb(c, 34, -20 * tMul, p.rArm[0], p.rArm[1], 34, 30, 19, fur, darkFur);
+    }
+
+    // Bear Head
+    c.save();
+    c.translate(0, p.ball > 0.5 ? -24 : -54 * tMul);
+    c.rotate(p.headRot);
+
+    const eMul = p.earMul || 1;
+    const earTwitch = Math.sin(state.time * 4.3) * 0.05;
+    for (const s of [-1, 1]) {
+      c.save();
+      c.translate(s * 26, -24);
+      c.rotate(s * (0.35 + earTwitch));
+      c.scale(eMul, 1);
+      c.fillStyle = darkFur;
+      c.beginPath();
+      c.arc(0, 0, 14, 0, Math.PI * 2);
+      c.fill();
+      c.fillStyle = belly;
+      c.beginPath();
+      c.arc(0, 1, 7.5, 0, Math.PI * 2);
+      c.fill();
+      c.restore();
+    }
+
+    c.fillStyle = fur;
+    c.beginPath();
+    c.ellipse(0, 0, 38, 34, 0, 0, Math.PI * 2);
+    c.fill();
+
+    if (costumeLv >= 2) {
+      c.fillStyle = "#ffd43b";
+      c.strokeStyle = "#e69500";
+      c.lineWidth = 2;
+      c.beginPath();
+      c.moveTo(-16, -30);
+      c.lineTo(-19, -47);
+      c.lineTo(-7, -38);
+      c.lineTo(0, -50);
+      c.lineTo(7, -38);
+      c.lineTo(19, -47);
+      c.lineTo(16, -30);
+      c.closePath();
+      c.fill();
+      c.stroke();
+    }
+
+    c.fillStyle = belly;
+    c.beginPath();
+    c.ellipse(0, 8, 17, 13, 0, 0, Math.PI * 2);
+    c.fill();
+
+    c.fillStyle = "#3b2314";
+    c.beginPath();
+    c.ellipse(0, 3, 6.5, 4.8, 0, 0, Math.PI * 2);
+    c.fill();
+
+    c.fillStyle = isSmug ? "rgba(255, 105, 135, 0.62)" : "rgba(255, 135, 145, 0.35)";
+    c.beginPath();
+    c.arc(-23, 8, 7.5, 0, Math.PI * 2);
+    c.arc(23, 8, 7.5, 0, Math.PI * 2);
+    c.fill();
+
+    if (isSmug) {
+      c.strokeStyle = "#3b2314";
+      c.lineWidth = 3.6;
+      c.lineCap = "round";
+      c.beginPath();
+      c.moveTo(-21, -15);
+      c.lineTo(-7, -11);
+      c.moveTo(21, -17);
+      c.lineTo(7, -11);
+      c.stroke();
+
+      if (smugType % 2 === 0) {
+        c.lineWidth = 3;
+        c.beginPath();
+        c.arc(-13, -4, 5.5, Math.PI * 1.1, Math.PI * 1.95);
+        c.stroke();
+        c.beginPath();
+        c.arc(13, -4, 5.5, Math.PI * 1.05, Math.PI * 1.9);
+        c.stroke();
+      } else {
+        c.fillStyle = "#2b170c";
+        c.beginPath();
+        c.arc(-13, -5, 4.5, 0, Math.PI * 2);
+        c.fill();
+        c.fillStyle = "#ffffff";
+        c.beginPath();
+        c.arc(-14.5, -6.5, 1.8, 0, Math.PI * 2);
+        c.fill();
+
+        c.strokeStyle = "#3b2314";
+        c.lineWidth = 3;
+        c.beginPath();
+        c.moveTo(8, -7);
+        c.lineTo(18, -4);
+        c.lineTo(8, -1);
+        c.stroke();
+      }
+
+      c.strokeStyle = "#3b2314";
+      c.lineWidth = 3;
+      c.beginPath();
+      c.moveTo(-8, 12);
+      c.quadraticCurveTo(3, 18, 13, 8);
+      c.stroke();
+    } else {
+      const blink = Math.sin(state.time * 1.7) > 0.97;
+      c.fillStyle = "#2b170c";
+      if (blink) {
+        c.strokeStyle = "#2b170c";
+        c.lineWidth = 2.5;
+        c.beginPath();
+        c.moveTo(-17, -5);
+        c.lineTo(-9, -5);
+        c.moveTo(9, -5);
+        c.lineTo(17, -5);
+        c.stroke();
+      } else {
+        const lookX = state.drag.active ? 0 : -1.5;
+        c.beginPath();
+        c.arc(-13 + lookX, -5, 4.2, 0, Math.PI * 2);
+        c.arc(13 + lookX, -5, 4.2, 0, Math.PI * 2);
+        c.fill();
+        c.fillStyle = "#fff";
+        c.beginPath();
+        c.arc(-14 + lookX, -6.5, 1.5, 0, Math.PI * 2);
+        c.arc(12 + lookX, -6.5, 1.5, 0, Math.PI * 2);
+        c.fill();
+      }
+      c.strokeStyle = "#3b2314";
+      c.lineWidth = 2.3;
+      c.beginPath();
+      c.moveTo(0, 7);
+      c.lineTo(0, 11);
+      c.moveTo(-6, 12);
+      c.quadraticCurveTo(0, 16, 6, 12);
+      c.stroke();
+    }
+
+    if (costumeLv >= 4) {
+      c.save();
+      c.translate(0, isSmug ? -13 : -4);
+      c.fillStyle = "rgba(255, 80, 180, 0.78)";
+      c.strokeStyle = "#fff3b0";
+      c.lineWidth = 2;
+      for (const sx of [-14, 14]) {
+        drawStarShape(c, sx, 0, 5, 11, 5.5);
+        c.fill();
+        c.stroke();
+      }
+      c.beginPath();
+      c.moveTo(-5, 0);
+      c.lineTo(5, 0);
+      c.stroke();
+      c.restore();
+    }
+
+    c.restore();
+    c.restore();
+  }
+
+  // =========================================================================
+  // Rich Stage Backdrops (No empty white rectangle — Real Mirror Reflections, Park Gazebo, Grand Organ & TV Studio!)
+  // =========================================================================
+  function drawStageEnvironment() {
+    const st = STAGES[state.stageIdx];
+    const t = state.time;
+
+    // Back wall base
+    const wallGrad = ctx.createLinearGradient(0, 0, 0, STAGE_BACK_Y);
+    wallGrad.addColorStop(0, st.wallTop);
+    wallGrad.addColorStop(1, st.wallBot);
+    ctx.fillStyle = wallGrad;
+    ctx.fillRect(0, 0, W, STAGE_BACK_Y);
+
+    if (state.stageIdx === 0) {
+      drawMorningRehearsalBackdrop(t, st);
+    } else if (state.stageIdx === 1) {
+      drawNoonParkStageBackdrop(t, st);
+    } else if (state.stageIdx === 2) {
+      drawEveningGrandHallBackdrop(t, st);
+    } else {
+      drawNightTVStudioBackdrop(t, st);
+    }
+
+    drawAmbientVisitors();
+
+    // Rich Wooden Dance Stage Floor (y = 508..672)
+    const floorGrad = ctx.createLinearGradient(0, STAGE_BACK_Y, 0, STAGE_EDGE_Y);
+    floorGrad.addColorStop(0, st.floorTop);
+    floorGrad.addColorStop(0.65, st.floorMid);
+    floorGrad.addColorStop(1, st.floorBot);
+    ctx.fillStyle = floorGrad;
+    ctx.fillRect(0, STAGE_BACK_Y, W, STAGE_EDGE_Y - STAGE_BACK_Y);
+
+    // Stage apron curved wooden trim lip
+    ctx.fillStyle = "rgba(70, 32, 12, 0.28)";
+    ctx.fillRect(0, STAGE_EDGE_Y - 10, W, 10);
+
+    // Perspective wooden floorboards
+    ctx.strokeStyle = "rgba(65, 30, 12, 0.16)";
+    ctx.lineWidth = 2;
+    for (let i = 1; i < 12; i++) {
+      const topX = 90 + i * 94;
+      const botX = -50 + i * 118;
+      ctx.beginPath();
+      ctx.moveTo(topX, STAGE_BACK_Y);
+      ctx.lineTo(botX, STAGE_EDGE_Y);
+      ctx.stroke();
+    }
+
+    // Center star inlay & dancer position circles
+    ctx.fillStyle = "rgba(255, 245, 190, 0.28)";
+    drawStarShape(ctx, 630, 588, 5, 44, 21);
+    ctx.fill();
+
+    ctx.strokeStyle = "rgba(255, 255, 255, 0.38)";
+    ctx.lineWidth = 3;
+    ctx.setLineDash([10, 8]);
+    ctx.beginPath();
+    ctx.ellipse(state.teacherX, 590, 78, 18, 0, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.ellipse(state.bearX, 595, 88, 20, 0, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.setLineDash([]);
+
+    // Pulsing Stage Speakers & Flower Pots on Back Stage Corners
+    const beatPulse = 1 + Math.max(0, Math.sin(t * ((state.bpm / 60) * Math.PI * 2))) * (state.bearMode === "awkward" ? 0 : 0.05);
+    for (const sx of [278, 982]) {
+      ctx.save();
+      ctx.translate(sx, 496);
+      ctx.scale(beatPulse, 2 - beatPulse);
+      ctx.fillStyle = "#31293d";
+      roundRectPath(ctx, -26, -56, 52, 64, 10);
+      ctx.fill();
+      ctx.fillStyle = "#5d4f73";
+      ctx.beginPath();
+      ctx.arc(0, -36, 11, 0, Math.PI * 2);
+      ctx.arc(0, -11, 15, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+    }
+
+    // Bunting Flag Garland strung across top
+    const flagColors = ["#ff6b6b", "#ffd93d", "#6bcb77", "#4dabf7", "#cc5de8"];
+    ctx.strokeStyle = "rgba(255,255,255,0.6)";
+    ctx.lineWidth = 2.2;
+    ctx.beginPath();
+    ctx.moveTo(95, 86);
+    ctx.quadraticCurveTo(640, 138, 1185, 86);
+    ctx.stroke();
+    for (let i = 0; i < 11; i++) {
+      const u = (i + 0.5) / 11;
+      const fx = lerp(115, 1165, u);
+      const sag = 4 * u * (1 - u) * 50;
+      const fy = 86 + sag + Math.sin(t * 2.4 + i) * 2.5;
+      ctx.fillStyle = flagColors[i % flagColors.length];
+      ctx.beginPath();
+      ctx.moveTo(fx - 15, fy);
+      ctx.lineTo(fx + 15, fy);
+      ctx.lineTo(fx, fy + 25);
+      ctx.closePath();
+      ctx.fill();
+    }
+
+    // 4 Overhead Panning Spotlights
+    const spotXs = [310, 500, 770, 960];
+    spotXs.forEach((lx, idx) => {
+      const pan = Math.sin(t * 1.15 + idx * 1.4) * 42;
+      const targetX = idx < 2 ? state.teacherX + pan * 0.5 : state.bearX + pan * 0.6;
+      const coneAlpha = state.bearMode === "awkward" && idx < 2 ? 0.06 : 1;
+
+      ctx.save();
+      ctx.globalAlpha = coneAlpha;
+      ctx.fillStyle = st.lightColor;
+      ctx.beginPath();
+      ctx.moveTo(lx - 13, 76);
+      ctx.lineTo(lx + 13, 76);
+      ctx.lineTo(targetX + 110, 610);
+      ctx.lineTo(targetX - 110, 610);
+      ctx.closePath();
+      ctx.fill();
+      ctx.restore();
+
+      ctx.fillStyle = "#2b253a";
+      roundRectPath(ctx, lx - 15, 56, 30, 22, 6);
+      ctx.fill();
+      ctx.fillStyle = "#fff3b0";
+      ctx.beginPath();
+      ctx.arc(lx, 77, 8.5, 0, Math.PI);
+      ctx.fill();
+    });
+
+    // Swaying Side Curtains & Top Pelmet Valance
+    const sway = Math.sin(t * 1.5) * 8;
+    for (const side of [-1, 1]) {
+      const cx = side === -1 ? 0 : W;
+      const dir = -side;
+      const cGrad = ctx.createLinearGradient(cx, 0, cx + dir * 98, 0);
+      cGrad.addColorStop(0, st.curtainB);
+      cGrad.addColorStop(1, st.curtainA);
+      ctx.fillStyle = cGrad;
+      ctx.beginPath();
+      ctx.moveTo(cx, 0);
+      ctx.lineTo(cx + dir * 96, 0);
+      ctx.quadraticCurveTo(cx + dir * (82 + sway * side), 290, cx + dir * 58, 390);
+      ctx.quadraticCurveTo(cx + dir * 78, 520, cx + dir * 68, STAGE_EDGE_Y);
+      ctx.lineTo(cx, STAGE_EDGE_Y);
+      ctx.closePath();
+      ctx.fill();
+
+      ctx.strokeStyle = "#ffd166";
+      ctx.lineWidth = 4.5;
+      ctx.beginPath();
+      ctx.moveTo(cx, 382);
+      ctx.quadraticCurveTo(cx + dir * 36, 396, cx + dir * 60, 388);
+      ctx.stroke();
+      ctx.fillStyle = "#ffd166";
+      ctx.beginPath();
+      ctx.arc(cx + dir * 58, 398, 7, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    // Top Scalloped Valance
+    ctx.fillStyle = st.curtainA;
+    ctx.beginPath();
+    ctx.moveTo(0, 0);
+    ctx.lineTo(W, 0);
+    ctx.lineTo(W, 54);
+    for (let s = 10; s >= 0; s--) {
+      const sx1 = (s / 10) * W;
+      const sxMid = ((s - 0.5) / 10) * W;
+      if (s < 10) {
+        ctx.quadraticCurveTo(sxMid + (W / 20), 78 + Math.sin(t * 1.8 + s) * 3, sx1, 54);
+      }
+    }
+    ctx.closePath();
+    ctx.fill();
+
+    // 5 Warm Footlights along Stage Apron Edge
+    for (let fi = 0; fi < 5; fi++) {
+      const fx = 260 + fi * 190;
+      ctx.fillStyle = "#3d2c3e";
+      ctx.beginPath();
+      ctx.arc(fx, STAGE_EDGE_Y - 4, 16, Math.PI, 0);
+      ctx.fill();
+      const glow = 0.58 + 0.25 * Math.sin(t * 3 + fi);
+      ctx.fillStyle = `rgba(255, 228, 135, ${glow})`;
+      ctx.beginPath();
+      ctx.arc(fx, STAGE_EDGE_Y - 6, 9, Math.PI, 0);
+      ctx.fill();
+    }
+
+    // Floating light motes
+    motes.forEach((m) => {
+      ctx.fillStyle = `rgba(255, 250, 220, ${m.alpha * (0.6 + 0.4 * Math.sin(t * 2 + m.phase))})`;
+      ctx.beginPath();
+      ctx.arc(m.x, m.y, m.r, 0, Math.PI * 2);
+      ctx.fill();
+    });
+  }
+
+  // --- Stage 0: Morning Rehearsal Studio (Real Live Reflections in 3-Panel Studio Mirror, Sunny Trees Window, Piano, Shelves & Barre!) ---
+  function drawMorningRehearsalBackdrop(t, st) {
+    // Soft wallpaper vertical stripes
+    ctx.fillStyle = "rgba(255, 255, 255, 0.25)";
+    for (let x = 80; x < W - 60; x += 56) {
+      ctx.fillRect(x, 60, 22, STAGE_BACK_Y - 60);
+    }
+
+    // Wainscoting lower wood wall
+    ctx.fillStyle = "#d8b48e";
+    ctx.fillRect(60, 420, W - 120, STAGE_BACK_Y - 420);
+    ctx.fillStyle = "#c29970";
+    ctx.fillRect(60, 416, W - 120, 8);
+
+    // Sunny Window on Left with swaying outside green tree & morning birds
+    for (const wx of [195, 1085]) {
+      ctx.save();
+      roundRectPath(ctx, wx - 68, 135, 136, 225, 14);
+      ctx.clip();
+      const skyG = ctx.createLinearGradient(0, 135, 0, 360);
+      skyG.addColorStop(0, "#9be0ff");
+      skyG.addColorStop(1, "#fff6cc");
+      ctx.fillStyle = skyG;
+      ctx.fillRect(wx - 70, 135, 140, 230);
+
+      // Morning sun & tree foliage outside window
+      ctx.fillStyle = "#ffe066";
+      ctx.beginPath();
+      ctx.arc(wx - 24, 182, 20, 0, Math.PI * 2);
+      ctx.fill();
+
+      const leafSway = Math.sin(t * 1.8 + wx) * 5;
+      ctx.fillStyle = "#74c67a";
+      ctx.beginPath();
+      ctx.arc(wx + 25 + leafSway, 325, 48, 0, Math.PI * 2);
+      ctx.arc(wx - 25 + leafSway * 0.7, 342, 42, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+
+      // Window muntin bars & frame
+      ctx.strokeStyle = "#ffffff";
+      ctx.lineWidth = 6;
+      roundRectPath(ctx, wx - 68, 135, 136, 225, 14);
+      ctx.stroke();
+      ctx.lineWidth = 4;
+      ctx.beginPath();
+      ctx.moveTo(wx, 135);
+      ctx.lineTo(wx, 360);
+      ctx.moveTo(wx - 68, 248);
+      ctx.lineTo(wx + 68, 248);
+      ctx.stroke();
+
+      // Diagonal sunbeam across studio
+      ctx.fillStyle = "rgba(255, 250, 205, 0.18)";
+      ctx.beginPath();
+      ctx.moveTo(wx - 60, 145);
+      ctx.lineTo(wx + 60, 145);
+      ctx.lineTo(wx + 140, STAGE_BACK_Y);
+      ctx.lineTo(wx - 10, STAGE_BACK_Y);
+      ctx.closePath();
+      ctx.fill();
+    }
+
+    // Center 3-Panel Dance Studio Mirror WITH LIVE REFLECTIONS of Studio, Teacher & Bear!
+    const mx = 335;
+    const my = 148;
+    const mw = 610;
+    const mh = 285;
+
+    ctx.save();
+    roundRectPath(ctx, mx, my, mw, mh, 12);
+    ctx.clip();
+
+    // Reflected room interior inside mirror (warm tinted studio depth, NOT an empty white box!)
+    const refG = ctx.createLinearGradient(0, my, 0, my + mh);
+    refG.addColorStop(0, "#d9eef7");
+    refG.addColorStop(0.68, "#efe3d1");
+    refG.addColorStop(0.69, "#d6ae80");
+    refG.addColorStop(1, "#c79a6b");
+    ctx.fillStyle = refG;
+    ctx.fillRect(mx, my, mw, mh);
+
+    // Reflected pastel posters & studio cubbies inside mirror back wall
+    const posterColors = ["#ffadad", "#ffd6a5", "#caffbf", "#9bf6ff"];
+    posterColors.forEach((pc, pi) => {
+      ctx.fillStyle = pc;
+      roundRectPath(ctx, mx + 52 + pi * 140, my + 34, 58, 74, 6);
+      ctx.fill();
+      ctx.fillStyle = "rgba(255,255,255,0.6)";
+      ctx.beginPath();
+      ctx.arc(mx + 81 + pi * 140, my + 68, 16, 0, Math.PI * 2);
+      ctx.fill();
+    });
+
+    // Live Reflected Teacher & Bear moving in real-time inside the studio mirror!
+    ctx.save();
+    ctx.globalAlpha = 0.48;
+    drawTeacher(ctx, state.teacherX + 20, 340, 0.56, true);
+    const isSmugFace = state.bearMode === "awkward" || state.bearMode === "basking";
+    drawBearCharacter(ctx, state.bearX - 25, 344, state.bearCurr, isSmugFace, state.smugVariant, state.activeCostume, 0.56, true);
+    ctx.restore();
+
+    // Diagonal glass sheen lines
+    ctx.fillStyle = "rgba(255, 255, 255, 0.22)";
+    for (let s = 0; s < 3; s++) {
+      ctx.beginPath();
+      ctx.moveTo(mx + 90 + s * 200, my);
+      ctx.lineTo(mx + 135 + s * 200, my);
+      ctx.lineTo(mx + 45 + s * 200, my + mh);
+      ctx.lineTo(mx + s * 200, my + mh);
+      ctx.closePath();
+      ctx.fill();
+    }
+    ctx.restore();
+
+    // Mirror wood frame & 3 panel dividers
+    ctx.strokeStyle = "#b88b5a";
+    ctx.lineWidth = 9;
+    roundRectPath(ctx, mx, my, mw, mh, 12);
+    ctx.stroke();
+    ctx.lineWidth = 4;
+    ctx.beginPath();
+    ctx.moveTo(mx + mw / 3, my);
+    ctx.lineTo(mx + mw / 3, my + mh);
+    ctx.moveTo(mx + (mw * 2) / 3, my);
+    ctx.lineTo(mx + (mw * 2) / 3, my + mh);
+    ctx.stroke();
+
+    // Wooden Ballet Barre & Brass Brackets across mirror
+    ctx.fillStyle = "#8d5e34";
+    for (let bx = 365; bx <= 915; bx += 183) {
+      ctx.fillRect(bx - 4, 368, 8, 65);
+      ctx.beginPath();
+      ctx.arc(bx, 368, 7, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.strokeStyle = "#a67041";
+    ctx.lineWidth = 10;
+    ctx.lineCap = "round";
+    ctx.beginPath();
+    ctx.moveTo(315, 368);
+    ctx.lineTo(965, 368);
+    ctx.stroke();
+
+    // Animated Studio Wall Clock + Upright Metronome/Props above mirror
+    ctx.fillStyle = "#fffdf7";
+    ctx.strokeStyle = "#b8814c";
+    ctx.lineWidth = 5;
+    ctx.beginPath();
+    ctx.arc(640, 112, 24, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+    ctx.strokeStyle = "#4a3525";
+    ctx.lineWidth = 2.5;
+    ctx.beginPath();
+    ctx.moveTo(640, 112);
+    ctx.lineTo(640 + Math.cos(t * 0.6) * 15, 112 + Math.sin(t * 0.6) * 15);
+    ctx.moveTo(640, 112);
+    ctx.lineTo(640 + Math.cos(t * 0.1) * 10, 112 + Math.sin(t * 0.1) * 10);
+    ctx.stroke();
+  }
+
+  // --- Stage 1: Noon Park Amphitheater (Sunny Sky, Ferris Wheel, Gazebo Arch, Trees, Balloons & Fountain!) ---
+  function drawNoonParkStageBackdrop(t, st) {
+    const skyG = ctx.createLinearGradient(0, 60, 0, STAGE_BACK_Y);
+    skyG.addColorStop(0, st.skyTop);
+    skyG.addColorStop(1, st.skyBot);
+    ctx.fillStyle = skyG;
+    ctx.fillRect(60, 60, W - 120, STAGE_BACK_Y - 60);
+
+    // Slowly rotating distant Park Ferris Wheel!
+    const fwx = 935;
+    const fwy = 265;
+    const fwr = 92;
+    ctx.save();
+    ctx.strokeStyle = "rgba(255, 255, 255, 0.72)";
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    ctx.arc(fwx, fwy, fwr, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.moveTo(fwx - 44, 420);
+    ctx.lineTo(fwx, fwy);
+    ctx.lineTo(fwx + 44, 420);
+    ctx.stroke();
+    const gColors = ["#ff6b6b", "#ffd93d", "#4dabf7", "#6bcb77", "#cc5de8", "#ffa94d", "#ff85a9", "#38d9a9"];
+    for (let i = 0; i < 8; i++) {
+      const a = t * 0.25 + (i / 8) * Math.PI * 2;
+      const gx = fwx + Math.cos(a) * fwr;
+      const gy = fwy + Math.sin(a) * fwr;
+      ctx.strokeStyle = "rgba(255,255,255,0.5)";
+      ctx.beginPath();
+      ctx.moveTo(fwx, fwy);
+      ctx.lineTo(gx, gy);
+      ctx.stroke();
+      ctx.fillStyle = gColors[i];
+      roundRectPath(ctx, gx - 10, gy, 20, 16, 5);
+      ctx.fill();
+    }
+    ctx.restore();
+
+    // Fluffy drifting clouds
+    ctx.fillStyle = "rgba(255,255,255,0.86)";
+    for (let i = 0; i < 4; i++) {
+      const cx = ((i * 310 + t * 18) % (W + 160)) - 80;
+      const cy = 135 + (i % 2) * 42;
+      ctx.beginPath();
+      ctx.arc(cx, cy, 26, 0, Math.PI * 2);
+      ctx.arc(cx + 25, cy - 8, 32, 0, Math.PI * 2);
+      ctx.arc(cx + 52, cy, 24, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    // Rolling green park hills & trees
+    ctx.fillStyle = "#8ce074";
+    ctx.beginPath();
+    ctx.arc(330, 520, 235, Math.PI, 0);
+    ctx.arc(680, 535, 250, Math.PI, 0);
+    ctx.arc(1010, 520, 230, Math.PI, 0);
+    ctx.fill();
+
+    // Park Amphitheater Wooden Pergola Arch & Rose Garland
+    ctx.strokeStyle = "#fff9ec";
+    ctx.lineWidth = 14;
+    ctx.beginPath();
+    ctx.arc(640, 465, 275, Math.PI, 0);
+    ctx.stroke();
+    ctx.strokeStyle = "#72c464";
+    ctx.lineWidth = 8;
+    ctx.beginPath();
+    ctx.arc(640, 465, 275, Math.PI * 1.04, Math.PI * 1.96);
+    ctx.stroke();
+    for (let i = 0; i <= 10; i++) {
+      const a = Math.PI + (i / 10) * Math.PI;
+      const rx = 640 + Math.cos(a) * 275;
+      const ry = 465 + Math.sin(a) * 275;
+      ctx.fillStyle = i % 2 === 0 ? "#ff6b9d" : "#ffd43b";
+      ctx.beginPath();
+      ctx.arc(rx, ry, 9, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    // Swaying balloon clusters
+    const bColors = ["#ff6b6b", "#ffd93d", "#4dabf7"];
+    for (const side of [265, 1015]) {
+      bColors.forEach((bc, bi) => {
+        const bx = side + (bi - 1) * 24 + Math.sin(t * 2.1 + bi) * 6;
+        const by = 255 + (bi % 2) * 20;
+        ctx.strokeStyle = "rgba(255,255,255,0.75)";
+        ctx.lineWidth = 1.8;
+        ctx.beginPath();
+        ctx.moveTo(side, 415);
+        ctx.lineTo(bx, by);
+        ctx.stroke();
+        ctx.fillStyle = bc;
+        ctx.beginPath();
+        ctx.ellipse(bx, by, 17, 21, 0, 0, Math.PI * 2);
+        ctx.fill();
+      });
+    }
+  }
+
+  // --- Stage 2: Evening Grand Concert Hall (Pipe Organ, Velvet Drapes, Golden Arches & Crystal Chandelier!) ---
+  function drawEveningGrandHallBackdrop(t, st) {
+    // Center Golden Pipe Organ & Acoustic Shell!
+    ctx.fillStyle = "rgba(255, 200, 115, 0.16)";
+    ctx.beginPath();
+    ctx.arc(640, 495, 290, Math.PI, 0);
+    ctx.fill();
+
+    // Gleaming Organ Pipes
+    const pipeCount = 15;
+    for (let i = 0; i < pipeCount; i++) {
+      const distCenter = Math.abs(i - (pipeCount - 1) / 2);
+      const px = 444 + i * 28;
+      const ph = 215 - distCenter * 19;
+      const pipeG = ctx.createLinearGradient(px - 9, 0, px + 9, 0);
+      pipeG.addColorStop(0, "#b8822e");
+      pipeG.addColorStop(0.5, "#ffe494");
+      pipeG.addColorStop(1, "#9e6b1f");
+      ctx.fillStyle = pipeG;
+      roundRectPath(ctx, px - 9, 445 - ph, 18, ph, 6);
+      ctx.fill();
+    }
+    // Organ wood console base
+    ctx.fillStyle = "#592231";
+    roundRectPath(ctx, 415, 435, 450, 73, 10);
+    ctx.fill();
+    ctx.strokeStyle = "#e6b352";
+    ctx.lineWidth = 4;
+    ctx.stroke();
+
+    // Flanking Golden Classical Arches & Sconces
+    for (const ax of [245, 1035]) {
+      ctx.fillStyle = "rgba(255, 185, 100, 0.15)";
+      ctx.strokeStyle = "#e0aa48";
+      ctx.lineWidth = 5;
+      ctx.beginPath();
+      ctx.arc(ax, 355, 76, Math.PI, 0);
+      ctx.lineTo(ax + 76, STAGE_BACK_Y);
+      ctx.lineTo(ax - 76, STAGE_BACK_Y);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+
+      // Warm wall sconce candle glow
+      ctx.fillStyle = "rgba(255, 220, 130, 0.45)";
+      ctx.beginPath();
+      ctx.arc(ax, 335, 26 + Math.sin(t * 4 + ax) * 3, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = "#fff5c0";
+      ctx.beginPath();
+      ctx.arc(ax, 335, 8, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    // Grand Swaying Crystal Chandelier
+    const swing = Math.sin(t * 1.1) * 6;
+    ctx.strokeStyle = "#ffd97d";
+    ctx.lineWidth = 4;
+    ctx.beginPath();
+    ctx.moveTo(640, 60);
+    ctx.lineTo(640 + swing, 118);
+    ctx.stroke();
+    ctx.fillStyle = "#ffd97d";
+    ctx.beginPath();
+    ctx.arc(640 + swing, 122, 48, 0, Math.PI);
+    ctx.fill();
+    for (let c = -3; c <= 3; c++) {
+      const lx = 640 + swing + c * 20;
+      ctx.fillStyle = "#fff6cc";
+      ctx.beginPath();
+      ctx.arc(lx, 114 + Math.abs(c) * 3, 7 + Math.sin(t * 5 + c) * 1.5, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  }
+
+  // --- Stage 3: Night Live TV Broadcast Stage (LED Equalizer Wall, Neon Star Arch, Mirror Ball & Roving TV Cameras!) ---
+  function drawNightTVStudioBackdrop(t, st) {
+    // Deep studio starfield
+    for (let i = 0; i < 28; i++) {
+      const sx = 120 + ((i * 97) % 1040);
+      const sy = 95 + ((i * 67) % 360);
+      const pulse = 0.35 + 0.65 * Math.abs(Math.sin(t * 2.6 + i));
+      ctx.fillStyle = `rgba(130, 245, 255, ${pulse})`;
+      ctx.beginPath();
+      ctx.arc(sx, sy, 2.8, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    // Animated Colorful Music Equalizer Bars on Studio LED Wall!
+    const barCount = 22;
+    for (let i = 0; i < barCount; i++) {
+      const bx = 310 + i * 30;
+      const wave = 0.45 + 0.55 * Math.abs(Math.sin(t * 4.5 + i * 0.55));
+      const bh = state.bearMode === "awkward" ? 18 : 35 + wave * 135;
+      const hue = (i * 16 + t * 40) % 360;
+      ctx.fillStyle = `hsla(${hue}, 90%, 64%, 0.34)`;
+      roundRectPath(ctx, bx, 488 - bh, 20, bh, 5);
+      ctx.fill();
+    }
+
+    // Concentric Neon Rainbow Arch Rings behind dancers
+    for (let r = 0; r < 3; r++) {
+      ctx.strokeStyle = `hsla(${(t * 45 + r * 95) % 360}, 92%, 68%, 0.55)`;
+      ctx.lineWidth = 6;
+      ctx.beginPath();
+      ctx.arc(635, 340, 125 + r * 38 + Math.sin(t * 3 + r) * 5, 0, Math.PI * 2);
+      ctx.stroke();
+    }
+
+    // Sparkling Disco Mirror Ball at top center
+    ctx.fillStyle = "#d8ecff";
+    ctx.beginPath();
+    ctx.arc(640, 118, 28, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = "#ffffff";
+    for (let m = 0; m < 7; m++) {
+      const ma = t * 2 + m;
+      ctx.beginPath();
+      ctx.arc(640 + Math.cos(ma) * 15, 118 + Math.sin(ma * 1.3) * 15, 3.2, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    // Left & Right Studio TV Cameras with blinking red tally lights
+    for (const s of [-1, 1]) {
+      const camX = 640 + s * 395;
+      const camPan = Math.sin(t * 1.4 + s) * 0.14;
+      ctx.save();
+      ctx.translate(camX, 455);
+      ctx.strokeStyle = "#5c6794";
+      ctx.lineWidth = 6;
+      ctx.beginPath();
+      ctx.moveTo(0, 0);
+      ctx.lineTo(-18, 50);
+      ctx.moveTo(0, 0);
+      ctx.lineTo(18, 50);
+      ctx.stroke();
+      ctx.rotate(camPan);
+      ctx.fillStyle = "#2b3357";
+      roundRectPath(ctx, -26, -22, 52, 30, 6);
+      ctx.fill();
+      ctx.fillStyle = Math.sin(t * 6) > 0 ? "#ff3b5c" : "#701626";
+      ctx.beginPath();
+      ctx.arc(0, -28, 5.5, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+    }
+  }
+
+  function drawAmbientVisitors() {
+    state.visitors.forEach((v) => {
+      ctx.save();
+      ctx.translate(v.x, v.y);
+      if (v.type === "bird" || v.type === "butterfly") {
+        const flap = Math.sin(state.time * 12 + v.seed) * 9;
+        ctx.fillStyle = v.color;
+        ctx.beginPath();
+        ctx.ellipse(-7, flap * 0.4, 9, 5, -0.3, 0, Math.PI * 2);
+        ctx.ellipse(7, flap * 0.4, 9, 5, 0.3, 0, Math.PI * 2);
+        ctx.fill();
+      } else {
+        ctx.strokeStyle = "rgba(255, 250, 180, 0.7)";
+        ctx.lineWidth = 3;
+        ctx.beginPath();
+        ctx.moveTo(0, 0);
+        ctx.lineTo(-v.vx * 0.14, -v.vy * 0.14);
+        ctx.stroke();
+        ctx.fillStyle = "#fff8b8";
+        drawStarShape(ctx, 0, 0, 5, 9, 4);
+        ctx.fill();
+      }
+      ctx.restore();
+    });
+  }
+
+  // =========================================================================
+  // Visible Stage-Side Accumulations!
+  // (A) Stage-Left Wooden Photo Easel Board  |  (B) Stage-Right Flower Mountain Stand
+  // =========================================================================
+  function drawStageLeftPhotoEasel() {
+    const bounce = state.boardBounce > 0 ? Math.sin(state.boardBounce * Math.PI) * 7 : 0;
+    ctx.save();
+    ctx.translate(148, 395 - bounce);
+
+    // Easel wooden tripod legs resting on stage floor
+    ctx.strokeStyle = "#8c5830";
+    ctx.lineWidth = 10;
+    ctx.lineCap = "round";
+    ctx.beginPath();
+    ctx.moveTo(-58, -145);
+    ctx.lineTo(-82, 188);
+    ctx.moveTo(58, -145);
+    ctx.lineTo(82, 188);
+    ctx.moveTo(0, -135);
+    ctx.lineTo(0, 178);
+    ctx.stroke();
+
+    // Cork display board
+    ctx.fillStyle = "#e7ba88";
+    ctx.strokeStyle = "#9e6637";
+    ctx.lineWidth = 9;
+    roundRectPath(ctx, -92, -155, 184, 286, 16);
+    ctx.fill();
+    ctx.stroke();
+
+    // Cute Camera Crown Sign atop Easel (icon-only, tap opens big view!)
+    ctx.fillStyle = "#ff6b9d";
+    ctx.strokeStyle = "#ffffff";
+    ctx.lineWidth = 3;
+    roundRectPath(ctx, -38, -182, 76, 36, 12);
+    ctx.fill();
+    ctx.stroke();
+    ctx.fillStyle = "#ffffff";
+    ctx.beginPath();
+    ctx.arc(0, -164, 9, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = "#ff6b9d";
+    ctx.beginPath();
+    ctx.arc(0, -164, 4.5, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Empty dotted Polaroid placeholders before first photo so child sees where photos collect!
+    if (state.photos.length === 0) {
+      ctx.strokeStyle = "rgba(135, 85, 45, 0.35)";
+      ctx.lineWidth = 2;
+      ctx.setLineDash([5, 5]);
+      for (let r = 0; r < 2; r++) {
+        for (let col = 0; col < 2; col++) {
+          roundRectPath(ctx, -64 + col * 72, -118 + r * 84, 54, 62, 6);
+          ctx.stroke();
+        }
+      }
+      ctx.setLineDash([]);
+    }
+
+    ctx.restore();
+
+    // Draw all landed Polaroid snapshots pinned right onto the Stage-Left Easel!
+    const landedPhotos = state.photos.filter((p) => p.landed);
+    const visibleBoardPhotos = landedPhotos.slice(-24);
+    visibleBoardPhotos.forEach((ph) => {
+      ctx.save();
+      ctx.translate(ph.x, ph.y - bounce);
+      ctx.rotate(ph.tilt);
+      ctx.fillStyle = "rgba(40, 20, 10, 0.22)";
+      roundRectPath(ctx, -25, -25, 54, 62, 5);
+      ctx.fill();
+
+      ctx.fillStyle = "#ffffff";
+      roundRectPath(ctx, -27, -27, 54, 62, 5);
+      ctx.fill();
+      ctx.drawImage(ph.canvas, -23, -23, 46, 46);
+
+      // Colorful thumbtack pin
+      ctx.fillStyle = ph.id % 2 === 0 ? "#ff4d6d" : "#339af0";
+      ctx.beginPath();
+      ctx.arc(0, -23, 4.5, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+    });
+  }
+
+  function drawBouquetItem(c, x, y, rot, hue, scale) {
+    c.save();
+    c.translate(x, y);
+    c.rotate(rot);
+    c.scale(scale, scale);
+
+    // Wrapping cone
+    c.fillStyle = "#fff4dc";
+    c.strokeStyle = "#e8cba0";
+    c.lineWidth = 1.5;
+    c.beginPath();
+    c.moveTo(0, 19);
+    c.lineTo(-15, -5);
+    c.lineTo(15, -5);
+    c.closePath();
+    c.fill();
+    c.stroke();
+
+    // Ribbon bow
+    c.fillStyle = `hsl(${(hue + 160) % 360}, 85%, 60%)`;
+    c.beginPath();
+    c.arc(0, 6, 5, 0, Math.PI * 2);
+    c.fill();
+
+    // Lush green leaves
+    c.fillStyle = "#40c057";
+    c.beginPath();
+    c.arc(-11, -8, 7, 0, Math.PI * 2);
+    c.arc(11, -8, 7, 0, Math.PI * 2);
+    c.arc(0, -13, 7, 0, Math.PI * 2);
+    c.fill();
+
+    // 3 vibrant flower blossoms
+    for (const bx of [-8, 8, 0]) {
+      const by = bx === 0 ? -14 : -9;
+      c.fillStyle = `hsl(${(hue + bx * 5 + 360) % 360}, 90%, 66%)`;
+      c.beginPath();
+      c.arc(bx, by, 7.5, 0, Math.PI * 2);
+      c.fill();
+      c.fillStyle = "#ffe066";
+      c.beginPath();
+      c.arc(bx, by, 3, 0, Math.PI * 2);
+      c.fill();
+    }
+    c.restore();
+  }
+
+  function drawStageRightFlowerStand() {
+    const bounce = state.pileBounce > 0 ? Math.sin(state.pileBounce * Math.PI) * 6 : 0;
+
+    // Persistent floor confetti around stage
+    state.floorConfetti.forEach((fc) => {
+      ctx.save();
+      ctx.translate(fc.x, fc.y);
+      ctx.rotate(fc.rot);
+      ctx.fillStyle = fc.color;
+      ctx.fillRect(-fc.w * 0.5, -fc.h * 0.5, fc.w, fc.h);
+      ctx.restore();
+    });
+
+    // Decorative Stage-Right Flower Basket Cart / Pedestal (x = 1124, y = 568)
+    ctx.save();
+    ctx.translate(1124, 572 - bounce * 0.5);
+
+    // Shadow
+    ctx.fillStyle = "rgba(40, 20, 15, 0.22)";
+    ctx.beginPath();
+    ctx.ellipse(0, 26, 98, 16, 0, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Wicker flower basket trough back rim
+    ctx.fillStyle = "#b57c48";
+    roundRectPath(ctx, -92, -26, 184, 38, 14);
+    ctx.fill();
+    ctx.restore();
+
+    // Stacked Pyramid of Accumulated Bouquets on Stage-Right!
+    state.pileBouquets.forEach((fb) => {
+      const hopY = fb.hop > 0 ? -Math.sin(fb.hop * Math.PI) * 26 : 0;
+      drawBouquetItem(ctx, fb.x, fb.y + hopY - bounce, fb.rot, fb.hue, fb.scale);
+    });
+
+    // Basket front woven apron & cute wheels so bouquets sit INSIDE & PILE HIGH above it!
+    ctx.save();
+    ctx.translate(1124, 572 - bounce * 0.5);
+    ctx.fillStyle = "#d69b60";
+    ctx.strokeStyle = "#966132";
+    ctx.lineWidth = 4;
+    ctx.beginPath();
+    ctx.moveTo(-90, -8);
+    ctx.lineTo(90, -8);
+    ctx.lineTo(76, 24);
+    ctx.lineTo(-76, 24);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+
+    // Flower emblem on basket front
+    ctx.fillStyle = "#ff759f";
+    ctx.beginPath();
+    ctx.arc(0, 8, 9, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = "#ffe066";
+    ctx.beginPath();
+    ctx.arc(0, 8, 4, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+  }
+
+  function drawFlyingAccumulations() {
+    // Flying bouquets arcing from audience seats to Stage-Right Flower Mountain (with sparkle trail!)
+    state.flyingBouquets.forEach((b) => {
+      if (b.delay > 0) return;
+      ctx.fillStyle = "rgba(255, 240, 150, 0.55)";
+      ctx.beginPath();
+      ctx.arc(b.x, b.y + 10, 8, 0, Math.PI * 2);
+      ctx.fill();
+      drawBouquetItem(ctx, b.x, b.y, b.rot, b.hue, b.scale * 1.15);
+    });
+
+    // Falling confetti
+    state.confetti.forEach((cf) => {
+      ctx.save();
+      ctx.translate(cf.x, cf.y);
+      ctx.rotate(cf.rot);
+      ctx.fillStyle = cf.color;
+      ctx.fillRect(-cf.w * 0.5, -cf.h * 0.5, cf.w, cf.h);
+      ctx.restore();
+    });
+
+    // Large Commemorative Polaroids arcing from Bear across stage to Stage-Left Photo Easel!
+    state.flyingPhotos.forEach((fp) => {
+      ctx.save();
+      ctx.translate(fp.x, fp.y);
+      const u = fp.t <= fp.holdDur ? 0 : clamp((fp.t - fp.holdDur) / fp.dur, 0, 1);
+      const sc = lerp(1.42, 0.54, u);
+      ctx.rotate(lerp(-0.12, fp.photo.tilt, u));
+      ctx.scale(sc, sc);
+
+      // Golden glow behind flying snapshot so the child's eye easily tracks it!
+      ctx.fillStyle = "rgba(255, 230, 110, 0.55)";
+      roundRectPath(ctx, -58, -58, 116, 128, 14);
+      ctx.fill();
+
+      ctx.fillStyle = "#ffffff";
+      roundRectPath(ctx, -50, -50, 100, 114, 9);
+      ctx.fill();
+      ctx.drawImage(fp.photo.canvas, -43, -43, 86, 86);
+      ctx.restore();
+    });
+  }
+
+  // =========================================================================
+  // Compact, Bright, Living Audience Band (y=672..800, 16% height — Always Swaying & Clapping!)
+  // =========================================================================
+  function drawAudiencePit() {
+    const st = STAGES[state.stageIdx];
+
+    // Bright, warm audience floor gradient (never a dark black band!)
+    const pitGrad = ctx.createLinearGradient(0, STAGE_EDGE_Y, 0, H);
+    pitGrad.addColorStop(0, st.pitTop);
+    pitGrad.addColorStop(1, st.pitBot);
+    ctx.fillStyle = pitGrad;
+    ctx.fillRect(0, STAGE_EDGE_Y, W, H - STAGE_EDGE_Y);
+
+    // Decorative theater balustrade rail separating stage apron from bright seating
+    ctx.fillStyle = st.railColor;
+    ctx.fillRect(0, STAGE_EDGE_Y, W, 7);
+
+    // Chain-reaction ripple rings spreading visibly across audience seats
+    state.waveRipples.forEach((wr) => {
+      ctx.save();
+      ctx.globalAlpha = wr.alpha;
+      ctx.strokeStyle = wr.color;
+      ctx.lineWidth = 6;
+      ctx.beginPath();
+      ctx.ellipse(wr.x, wr.y, wr.r, wr.r * 0.28, 0, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.restore();
+    });
+
+    for (const row of [0, 1]) {
+      state.audience.forEach((sp) => {
+        if (sp.row === row) drawSpectator(sp);
+      });
+    }
+  }
+
+  function drawSpectator(sp) {
+    const t = state.time;
+    const reacting = sp.reactTimer > 0 && sp.reactDelay <= 0;
+    const isCheer = reacting && sp.reactType === "cheer";
+    const isAwk = reacting && sp.reactType === "awkward";
+
+    // Continuous lively rhythm bounce & body sway even when totally idle!
+    const beatFreq = (state.bpm / 60) * Math.PI;
+    let bobY = -Math.abs(Math.sin(t * beatFreq + sp.idlePhase)) * 6.5;
+    let swayX = Math.sin(t * sp.swaySpeed + sp.idlePhase) * 4.5;
+    let tilt = Math.sin(t * sp.swaySpeed + sp.idlePhase) * 0.085;
+
+    if (isCheer) {
+      bobY = -Math.abs(Math.sin(t * 14 + sp.id)) * 18;
+      tilt = Math.sin(t * 11 + sp.id) * 0.16;
+    } else if (isAwk) {
+      tilt = 0.23 * (sp.id % 2 === 0 ? 1 : -1);
+      bobY = -Math.abs(Math.sin(t * 6 + sp.id)) * 5;
+    }
+
+    ctx.save();
+    ctx.translate(sp.baseX + swayX, sp.baseY + bobY);
+    ctx.scale(sp.scale, sp.scale);
+
+    // Bright pastel/velvet cushion seat back
+    ctx.fillStyle = state.stageIdx === 3 ? "#845ef7" : (state.stageIdx === 2 ? "#d64560" : "#f08c5b");
+    roundRectPath(ctx, -34, -18, 68, 44, 14);
+    ctx.fill();
+
+    ctx.save();
+    ctx.rotate(tilt);
+
+    // Colorful shoulders
+    ctx.fillStyle = `hsl(${sp.outfitHue}, 72%, 62%)`;
+    ctx.beginPath();
+    ctx.ellipse(0, 14, 28, 20, 0, Math.PI, 0);
+    ctx.fill();
+
+    // Animal Ears
+    ctx.fillStyle = sp.color;
+    if (sp.species === "bunny") {
+      const earWig = Math.sin(t * 4 + sp.id) * 0.08;
+      ctx.beginPath();
+      ctx.ellipse(-11, -40, 5.5, 16, -0.1 + earWig, 0, Math.PI * 2);
+      ctx.ellipse(11, -40, 5.5, 16, 0.1 - earWig, 0, Math.PI * 2);
+      ctx.fill();
+    } else if (sp.species === "cat" || sp.species === "fox") {
+      ctx.beginPath();
+      ctx.moveTo(-22, -16);
+      ctx.lineTo(-17, -38);
+      ctx.lineTo(-5, -24);
+      ctx.moveTo(22, -16);
+      ctx.lineTo(17, -38);
+      ctx.lineTo(5, -24);
+      ctx.fill();
+    } else if (sp.species === "panda" || sp.species === "koala") {
+      ctx.fillStyle = sp.species === "panda" ? "#2d2d34" : sp.color;
+      ctx.beginPath();
+      ctx.arc(-19, -28, 9, 0, Math.PI * 2);
+      ctx.arc(19, -28, 9, 0, Math.PI * 2);
+      ctx.fill();
+    } else if (sp.species === "dog") {
+      ctx.beginPath();
+      ctx.ellipse(-23, -13, 6.5, 14, 0.25, 0, Math.PI * 2);
+      ctx.ellipse(23, -13, 6.5, 14, -0.25, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    // Head
+    ctx.fillStyle = sp.color;
+    ctx.beginPath();
+    ctx.arc(0, -15, 21, 0, Math.PI * 2);
+    cFillCheeksAndFace(sp, t, isCheer, isAwk);
+
+    // VISIBLE PAWS ALWAYS ALIVE: Ambient rhythmic clapping/waving OR reaction clapping!
+    const showAmbientClap = !reacting && sp.clapAmbient > 0 && state.bearMode !== "awkward";
+    if (reacting || showAmbientClap) {
+      const speed = isCheer ? 18 : (isAwk ? 8 : (state.bpm / 60) * Math.PI * 2);
+      const spread = Math.abs(Math.sin(t * speed + sp.id)) * (isCheer ? 17 : (showAmbientClap ? 8 : 9));
+      const pawY = isCheer ? -32 : -2;
+      ctx.fillStyle = sp.color;
+      ctx.beginPath();
+      ctx.arc(-5 - spread, pawY, 6.5, 0, Math.PI * 2);
+      ctx.arc(5 + spread, pawY, 6.5, 0, Math.PI * 2);
+      ctx.fill();
+
+      // Night TV glowsticks waving during night stage (even during ambient rhythm!)
+      if (state.stageIdx === 3 && (isCheer || showAmbientClap)) {
+        ctx.strokeStyle = sp.id % 2 === 0 ? "#ff6bf7" : "#5ef2ff";
+        ctx.lineWidth = 4.5;
+        ctx.lineCap = "round";
+        ctx.beginPath();
+        ctx.moveTo(-5 - spread, pawY);
+        ctx.lineTo(-10 - spread, pawY - 15);
+        ctx.moveTo(5 + spread, pawY);
+        ctx.lineTo(10 + spread, pawY - 15);
+        ctx.stroke();
+      }
+    } else {
+      // Resting paws gently bobbing on lap/rail
+      ctx.fillStyle = sp.color;
+      ctx.beginPath();
+      ctx.arc(-13, 1, 5.5, 0, Math.PI * 2);
+      ctx.arc(13, 1, 5.5, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    // Reaction Bubble
+    if (reacting && sp.bubble) {
+      ctx.fillStyle = isCheer ? "#fff3b0" : "#ffffff";
+      ctx.beginPath();
+      ctx.arc(18, -44, 14, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = isCheer ? "#e85d04" : "#3d5a80";
+      ctx.font = "bold 15px sans-serif";
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.fillText(sp.bubble, 18, -44);
+    }
+
+    ctx.restore();
+    ctx.restore();
+  }
+
+  function cFillCheeksAndFace(sp, t, isCheer, isAwk) {
+    ctx.fill();
+    // Rosy cheeks
+    ctx.fillStyle = "rgba(255, 130, 155, 0.42)";
+    ctx.beginPath();
+    ctx.arc(-12, -11, 4.2, 0, Math.PI * 2);
+    ctx.arc(12, -11, 4.2, 0, Math.PI * 2);
+    ctx.fill();
+
+    const blink = Math.sin(t * 2.1 + sp.blinkPhase) > 0.96;
+    const lookOffset = Math.sin(t * 0.9 + sp.id) * 1.8;
+
+    if (isCheer) {
+      ctx.strokeStyle = "#241926";
+      ctx.lineWidth = 2.3;
+      ctx.beginPath();
+      ctx.arc(-7, -17, 4.2, Math.PI * 1.1, Math.PI * 1.9);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.arc(7, -17, 4.2, Math.PI * 1.1, Math.PI * 1.9);
+      ctx.stroke();
+      // Happy open smile
+      ctx.fillStyle = "#ff6b8b";
+      ctx.beginPath();
+      ctx.arc(0, -10, 4, 0, Math.PI);
+      ctx.fill();
+    } else if (blink) {
+      ctx.strokeStyle = "#241926";
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.moveTo(-10, -17);
+      ctx.lineTo(-4, -17);
+      ctx.moveTo(4, -17);
+      ctx.lineTo(10, -17);
+      ctx.stroke();
+    } else {
+      ctx.fillStyle = "#241926";
+      ctx.beginPath();
+      ctx.arc(-7 + lookOffset, -17, 2.8, 0, Math.PI * 2);
+      ctx.arc(7 + lookOffset, -17, 2.8, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = "#241926";
+      ctx.lineWidth = 1.8;
+      ctx.beginPath();
+      if (isAwk) {
+        ctx.arc(0, -10, 2.5, 0, Math.PI * 2);
+      } else {
+        ctx.arc(0, -11, 3.2, 0.2, Math.PI - 0.2);
+      }
+      ctx.stroke();
+    }
+  }
+
+  // =========================================================================
+  // Touch Hints & Compact HUD
+  // =========================================================================
+  function getBearPartCenters() {
+    const bx = state.bearX;
+    const by = state.bearY + state.bearCurr.bodyY;
+    return [
+      { key: "head",  x: bx,      y: by - 56, r: 48 },
+      { key: "lArm",  x: bx - 58, y: by - 12, r: 46 },
+      { key: "rArm",  x: bx + 58, y: by - 12, r: 46 },
+      { key: "lLeg",  x: bx - 34, y: by + 76, r: 46 },
+      { key: "rLeg",  x: bx + 34, y: by + 76, r: 46 },
+      { key: "torso", x: bx,      y: by + 10, r: 56 }
+    ];
+  }
+
+  function drawBearInteractionGuides() {
+    if (state.bearMode === "idle" && !state.drag.active) {
+      const pulse = 0.5 + 0.5 * Math.sin(state.time * 4);
+      const hints = getBearPartCenters().slice(0, 5);
+      hints.forEach((h, i) => {
+        const a = 0.2 + 0.2 * Math.sin(state.time * 3.2 + i);
+        ctx.strokeStyle = `rgba(255, 248, 195, ${a})`;
+        ctx.lineWidth = 3;
+        ctx.beginPath();
+        ctx.arc(h.x, h.y, 18 + pulse * 5, 0, Math.PI * 2);
+        ctx.stroke();
+      });
+    }
+
+    if (state.drag.active) {
+      ctx.strokeStyle = "rgba(255, 230, 120, 0.85)";
+      ctx.lineWidth = 6;
+      ctx.setLineDash([10, 8]);
+      ctx.beginPath();
+      ctx.moveTo(state.drag.startX, state.drag.startY);
+      ctx.lineTo(state.drag.currX, state.drag.currY);
+      ctx.stroke();
+      ctx.setLineDash([]);
+
+      ctx.fillStyle = "#ffe066";
+      drawStarShape(ctx, state.drag.currX, state.drag.currY, 5, 16, 8);
+      ctx.fill();
+    }
+
+    if (state.smugSparkle > 0.02) {
+      const bx = state.bearX;
+      const by = state.bearY + state.bearCurr.bodyY - 30;
+      ctx.save();
+      ctx.globalAlpha = clamp(state.smugSparkle, 0, 1);
+      for (let i = 0; i < 6; i++) {
+        const ang = (i / 6) * Math.PI * 2 + state.time * 2.2;
+        const rad = 80 + Math.sin(state.time * 8 + i) * 10;
+        ctx.fillStyle = i % 2 === 0 ? "#ffe066" : "#ffffff";
+        drawStarShape(ctx, bx + Math.cos(ang) * rad, by + Math.sin(ang) * rad * 0.8, 4, 13, 5);
+        ctx.fill();
+      }
+      ctx.restore();
+    }
+  }
+
+  const UI = {
+    stageBtns: [
+      { idx: 0, x: 46,  y: 42, r: 23 },
+      { idx: 1, x: 102, y: 42, r: 23 },
+      { idx: 2, x: 158, y: 42, r: 23 },
+      { idx: 3, x: 214, y: 42, r: 23 }
+    ],
+    albumBtn:    { x: 898,  y: 14, w: 94, h: 54 },
+    flowerBadge: { x: 1004, y: 14, w: 94, h: 54 },
+    costumeBtn:  { x: 1110, y: 14, w: 64, h: 54 },
+    soundBtn:    { x: 1186, y: 14, w: 64, h: 54 }
+  };
+
+  function drawPillButton(b, bg, border) {
+    ctx.fillStyle = bg;
+    ctx.strokeStyle = border;
+    ctx.lineWidth = 3;
+    roundRectPath(ctx, b.x, b.y, b.w, b.h, 17);
+    ctx.fill();
+    ctx.stroke();
+  }
+
+  function drawHUD() {
+    // 1. 4 Time-of-Day Stage Buttons
+    UI.stageBtns.forEach((b) => {
+      const unlocked = b.idx <= state.maxUnlockedStage;
+      const active = b.idx === state.stageIdx;
+
+      ctx.save();
+      ctx.translate(b.x, b.y);
+      ctx.fillStyle = active ? "#fff3b0" : (unlocked ? "rgba(255,255,255,0.88)" : "rgba(40,30,55,0.5)");
+      ctx.beginPath();
+      ctx.arc(0, 0, b.r, 0, Math.PI * 2);
+      ctx.fill();
+
+      if (active) {
+        const prog = clamp(state.stageTimer / state.stageDuration, 0, 1);
+        ctx.strokeStyle = "#ff922b";
+        ctx.lineWidth = 4;
+        ctx.beginPath();
+        ctx.arc(0, 0, b.r + 3, -Math.PI / 2, -Math.PI / 2 + prog * Math.PI * 2);
+        ctx.stroke();
+      }
+
+      ctx.globalAlpha = unlocked ? 1 : 0.35;
+      if (b.idx === 0) {
+        ctx.fillStyle = "#ffa94d";
+        ctx.beginPath();
+        ctx.arc(0, 4, 9.5, Math.PI, 0);
+        ctx.fill();
+        ctx.strokeStyle = "#74c0fc";
+        ctx.lineWidth = 3;
+        ctx.beginPath();
+        ctx.moveTo(-12, 6);
+        ctx.lineTo(12, 6);
+        ctx.stroke();
+      } else if (b.idx === 1) {
+        ctx.fillStyle = "#fcc419";
+        ctx.beginPath();
+        ctx.arc(0, 0, 8.5, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.strokeStyle = "#fcc419";
+        ctx.lineWidth = 2.4;
+        for (let i = 0; i < 8; i++) {
+          const a = (i / 8) * Math.PI * 2;
+          ctx.beginPath();
+          ctx.moveTo(Math.cos(a) * 11, Math.sin(a) * 11);
+          ctx.lineTo(Math.cos(a) * 15, Math.sin(a) * 15);
+          ctx.stroke();
+        }
+      } else if (b.idx === 2) {
+        ctx.fillStyle = "#e8590c";
+        ctx.beginPath();
+        ctx.arc(0, 0, 10.5, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = "#ffd43b";
+        drawStarShape(ctx, 4, -3, 4, 5.5, 2.3);
+        ctx.fill();
+      } else {
+        ctx.fillStyle = "#3b5bdb";
+        roundRectPath(ctx, -11, -8, 22, 17, 4);
+        ctx.fill();
+        ctx.fillStyle = "#74f2ff";
+        roundRectPath(ctx, -8, -5, 16, 11, 2);
+        ctx.fill();
+        ctx.strokeStyle = "#3b5bdb";
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.moveTo(-5, -13);
+        ctx.lineTo(0, -8);
+        ctx.lineTo(5, -13);
+        ctx.stroke();
+      }
+      ctx.restore();
+    });
+
+    // 2. Photo Counter Badge
+    drawPillButton(UI.albumBtn, "#fff5f7", "#ff6b9d");
+    ctx.fillStyle = "#d6336c";
+    roundRectPath(ctx, UI.albumBtn.x + 12, UI.albumBtn.y + 17, 26, 20, 5);
+    ctx.fill();
+    ctx.fillStyle = "#fff";
+    ctx.beginPath();
+    ctx.arc(UI.albumBtn.x + 25, UI.albumBtn.y + 27, 5.5, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = "#a61e4d";
+    ctx.font = "bold 21px sans-serif";
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.fillText(String(state.photos.length), UI.albumBtn.x + 65, UI.albumBtn.y + 28);
+
+    // 3. Bouquet Counter Badge
+    drawPillButton(UI.flowerBadge, "#fff9db", "#fab005");
+    drawBouquetItem(ctx, UI.flowerBadge.x + 25, UI.flowerBadge.y + 31, -0.15, 345, 0.78);
+    ctx.fillStyle = "#b35c00";
+    ctx.font = "bold 21px sans-serif";
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.fillText(String(state.pileBouquets.length), UI.flowerBadge.x + 65, UI.flowerBadge.y + 28);
+
+    // 4. Costume Cycle Button
+    drawPillButton(UI.costumeBtn, "#f3f0ff", "#845ef7");
+    ctx.fillStyle = state.unlockedCostume > 0 ? "#fab005" : "#adb5bd";
+    ctx.beginPath();
+    ctx.moveTo(UI.costumeBtn.x + 16, UI.costumeBtn.y + 37);
+    ctx.lineTo(UI.costumeBtn.x + 14, UI.costumeBtn.y + 19);
+    ctx.lineTo(UI.costumeBtn.x + 25, UI.costumeBtn.y + 27);
+    ctx.lineTo(UI.costumeBtn.x + 32, UI.costumeBtn.y + 16);
+    ctx.lineTo(UI.costumeBtn.x + 39, UI.costumeBtn.y + 27);
+    ctx.lineTo(UI.costumeBtn.x + 50, UI.costumeBtn.y + 19);
+    ctx.lineTo(UI.costumeBtn.x + 48, UI.costumeBtn.y + 37);
+    ctx.closePath();
+    ctx.fill();
+
+    // 5. Sound Toggle Button
+    drawPillButton(UI.soundBtn, "#e7f5ff", "#339af0");
+    ctx.fillStyle = "#1c7ed6";
+    const sx = UI.soundBtn.x + 24;
+    const sy = UI.soundBtn.y + 27;
+    ctx.beginPath();
+    ctx.moveTo(sx - 10, sy - 6);
+    ctx.lineTo(sx - 3, sy - 6);
+    ctx.lineTo(sx + 5, sy - 12);
+    ctx.lineTo(sx + 5, sy + 12);
+    ctx.lineTo(sx - 3, sy + 6);
+    ctx.lineTo(sx - 10, sy + 6);
+    ctx.closePath();
+    ctx.fill();
+    if (!Sound.muted) {
+      ctx.strokeStyle = "#1c7ed6";
+      ctx.lineWidth = 2.5;
+      ctx.beginPath();
+      ctx.arc(sx + 7, sy, 8, -0.7, 0.7);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.arc(sx + 7, sy, 13.5, -0.7, 0.7);
+      ctx.stroke();
+    } else {
+      ctx.strokeStyle = "#fa5252";
+      ctx.lineWidth = 3;
+      ctx.beginPath();
+      ctx.moveTo(sx + 9, sy - 7);
+      ctx.lineTo(sx + 20, sy + 7);
+      ctx.moveTo(sx + 20, sy - 7);
+      ctx.lineTo(sx + 9, sy + 7);
+      ctx.stroke();
+    }
+  }
+
+  function drawPhotoAlbumModal() {
+    if (!state.albumOpen) return;
+    ctx.fillStyle = "rgba(20, 12, 32, 0.72)";
+    ctx.fillRect(0, 0, W, H);
+
+    ctx.fillStyle = "#e3b786";
+    ctx.strokeStyle = "#9c6b3f";
+    ctx.lineWidth = 10;
+    roundRectPath(ctx, 130, 95, W - 260, H - 180, 28);
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.fillStyle = "#ff6b6b";
+    ctx.beginPath();
+    ctx.arc(W - 155, 125, 28, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.strokeStyle = "#ffffff";
+    ctx.lineWidth = 5;
+    ctx.beginPath();
+    ctx.moveTo(W - 166, 114);
+    ctx.lineTo(W - 144, 136);
+    ctx.moveTo(W - 144, 114);
+    ctx.lineTo(W - 166, 136);
+    ctx.stroke();
+
+    const list = state.photos.slice(-15);
+    list.forEach((ph, i) => {
+      const col = i % 5;
+      const row = Math.floor(i / 5);
+      const px = 255 + col * 190;
+      const py = 220 + row * 175;
+      const popScale = state.selectedPhotoIdx === i ? 1.18 : 1.0;
+
+      ctx.save();
+      ctx.translate(px, py);
+      ctx.rotate(ph.tilt * 0.8);
+      ctx.scale(popScale, popScale);
+      ctx.fillStyle = "#ffffff";
+      roundRectPath(ctx, -64, -64, 128, 144, 10);
+      ctx.fill();
+      ctx.drawImage(ph.canvas, -56, -56, 112, 112);
+
+      ctx.fillStyle = "#ff4d6d";
+      ctx.beginPath();
+      ctx.arc(0, -58, 7, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+    });
+  }
+
+  // =========================================================================
+  // Update Loop (Runs immediately from frame 0!)
+  // =========================================================================
+  function update(dt) {
+    state.time += dt;
+
+    if (state.transitionFlash > 0) {
+      state.transitionFlash = Math.max(0, state.transitionFlash - dt * 1.6);
+    }
+    if (state.cameraFlash > 0) {
+      state.cameraFlash = Math.max(0, state.cameraFlash - dt * 3.2);
+    }
+    if (state.boardBounce > 0) {
+      state.boardBounce = Math.max(0, state.boardBounce - dt * 3.0);
+    }
+    if (state.pileBounce > 0) {
+      state.pileBounce = Math.max(0, state.pileBounce - dt * 3.0);
+    }
+
+    // Automatic time-of-day stage progression
+    if (!state.albumOpen) {
+      state.stageTimer += dt;
+      if (state.stageTimer >= state.stageDuration) {
+        state.stageTimer = 0;
+        const nextStage = (state.stageIdx + 1) % STAGES.length;
+        if (nextStage > state.maxUnlockedStage) {
+          state.maxUnlockedStage = nextStage;
+        }
+        advanceToStage(nextStage);
+      }
+    }
+
+    // Rhythm Beat
+    const stepDur = (60 / state.bpm) * 0.5;
+    if (state.bearMode !== "awkward") {
+      state.beatTimer += dt;
+      if (state.beatTimer >= stepDur) {
+        state.beatTimer -= stepDur;
+        state.beatStep = (state.beatStep + 1) % 16;
+        Sound.playBeat(state.beatStep, state.stageIdx);
+      }
+    }
+
+    // Teacher continuous dancing & periodic pose switches
+    state.teacherSwitchTimer += dt;
+    if (state.teacherSwitchTimer >= 7.2 && state.bearMode === "idle" && !state.drag.active) {
+      state.teacherSwitchTimer = 0;
+      pickNextTeacherPose(true);
+    }
+    if (state.teacherShock > 0) {
+      state.teacherShock = Math.max(0, state.teacherShock - dt);
+    }
+
+    const tp = TEACHER_POSES[state.teacherPoseIdx];
+    const tLerp = 1 - Math.exp(-dt * 8);
+    const sway = state.bearMode === "awkward" ? 0 : Math.sin(state.time * 4.2) * 0.065;
+    state.teacherCurr.bodyY = lerp(state.teacherCurr.bodyY, tp.bodyY, tLerp);
+    state.teacherCurr.bodyRot = lerp(state.teacherCurr.bodyRot, tp.bodyRot + sway * 0.5, tLerp);
+    state.teacherCurr.headRot = lerp(state.teacherCurr.headRot, tp.headRot - sway * 0.4, tLerp);
+    for (const k of ["lArm", "rArm", "lLeg", "rLeg"]) {
+      state.teacherCurr[k][0] = lerpAngle(state.teacherCurr[k][0], tp[k][0] + sway, tLerp);
+      state.teacherCurr[k][1] = lerpAngle(state.teacherCurr[k][1], tp[k][1] + sway, tLerp);
+    }
+    if (tp.spin && state.bearMode !== "awkward") {
+      state.teacherSpinAngle += dt * 5.2;
+    } else {
+      state.teacherSpinAngle = lerpAngle(state.teacherSpinAngle, 0, tLerp);
+    }
+
+    updateBear(dt);
+
+    // Spectators continuous ambient clapping bursts & reaction timers
+    state.audience.forEach((sp) => {
+      if (sp.reactDelay > 0) {
+        sp.reactDelay -= dt;
+      } else if (sp.reactTimer > 0) {
+        sp.reactTimer -= dt;
+      }
+      sp.ambientTimer -= dt;
+      if (sp.ambientTimer <= 0) {
+        sp.clapAmbient = sp.clapAmbient > 0 ? 0 : 1;
+        sp.ambientTimer = sp.clapAmbient > 0 ? (1.4 + Math.random() * 2.2) : (1.8 + Math.random() * 3.5);
+      }
+    });
+
+    // Wave Ripples
+    for (let i = state.waveRipples.length - 1; i >= 0; i--) {
+      const wr = state.waveRipples[i];
+      wr.r += dt * 640;
+      wr.alpha = clamp(1 - wr.r / wr.maxR, 0, 1);
+      if (wr.r >= wr.maxR) state.waveRipples.splice(i, 1);
+    }
+
+    // Flying Polaroids -> Pin visibly onto Stage-Left Photo Easel!
+    for (let i = state.flyingPhotos.length - 1; i >= 0; i--) {
+      const fp = state.flyingPhotos[i];
+      fp.t += dt;
+      if (fp.t <= fp.holdDur) {
+        // Brief pop near Bear so child clearly sees snapshot taken!
+        fp.x = fp.sx;
+        fp.y = fp.sy - (fp.t / fp.holdDur) * 18;
+      } else {
+        const u = clamp((fp.t - fp.holdDur) / fp.dur, 0, 1);
+        const ease = 1 - Math.pow(1 - u, 3);
+        fp.x = lerp(fp.sx, fp.tx, ease);
+        fp.y = lerp(fp.sy - 18, fp.ty, ease) - Math.sin(u * Math.PI) * 115;
+        if (u >= 1) {
+          fp.photo.landed = true;
+          state.boardBounce = 1.0;
+          Sound.playLandChime(-0.55);
+          state.flyingPhotos.splice(i, 1);
+        }
+      }
+    }
+
+    // Flying Bouquets -> Stack visibly onto Stage-Right Flower Mountain!
+    for (let i = state.flyingBouquets.length - 1; i >= 0; i--) {
+      const b = state.flyingBouquets[i];
+      if (b.delay > 0) {
+        b.delay -= dt;
+        continue;
+      }
+      b.t += dt;
+      const u = clamp(b.t / b.dur, 0, 1);
+      b.x = lerp(b.sx, b.tx, u);
+      b.y = lerp(b.sy, b.ty, u) - Math.sin(u * Math.PI) * b.peak;
+      b.rot += b.vRot * dt;
+      if (u >= 1) {
+        state.pileBouquets.push({
+          x: b.tx,
+          y: b.ty,
+          rot: (Math.random() - 0.5) * 0.75,
+          hue: b.hue,
+          scale: b.scale,
+          hop: 0.75
+        });
+        if (state.pileBouquets.length > 75) state.pileBouquets.shift();
+        state.pileBounce = 1.0;
+        Sound.playLandChime(0.55);
+        state.flyingBouquets.splice(i, 1);
+      }
+    }
+
+    state.pileBouquets.forEach((fb) => {
+      if (fb.hop > 0) fb.hop = Math.max(0, fb.hop - dt * 2.4);
+    });
+
+    // Falling Confetti
+    for (let i = state.confetti.length - 1; i >= 0; i--) {
+      const cf = state.confetti[i];
+      cf.vy += 220 * dt;
+      cf.x += (cf.vx + Math.sin(state.time * 5 + i) * 35) * dt;
+      cf.y += cf.vy * dt;
+      cf.rot += cf.vRot * dt;
+      if (cf.y >= cf.landY && cf.vy > 0) {
+        state.floorConfetti.push({
+          x: clamp(cf.x, 75, W - 75),
+          y: cf.landY,
+          rot: cf.rot,
+          color: cf.color,
+          w: cf.w,
+          h: cf.h
+        });
+        if (state.floorConfetti.length > 180) state.floorConfetti.shift();
+        state.confetti.splice(i, 1);
+      }
+    }
+
+    motes.forEach((m) => {
+      m.x += m.vx * dt;
+      m.y += m.vy * dt;
+      if (m.y < 75) { m.y = 580; m.x = Math.random() * W; }
+      if (m.x < 0) m.x = W;
+      if (m.x > W) m.x = 0;
+    });
+
+    state.visitorTimer -= dt;
+    if (state.visitorTimer <= 0) {
+      state.visitorTimer = 6 + Math.random() * 6;
+      const fromLeft = Math.random() < 0.5;
+      const types = ["bird", "butterfly", "star", "star"];
+      state.visitors.push({
+        type: types[state.stageIdx],
+        x: fromLeft ? 70 : W - 70,
+        y: 120 + Math.random() * 190,
+        vx: (fromLeft ? 1 : -1) * (95 + Math.random() * 65),
+        vy: state.stageIdx >= 2 ? 32 : -8 + Math.random() * 16,
+        color: state.stageIdx === 0 ? "#5cb8ff" : "#ff85a9",
+        seed: Math.random() * 10
+      });
+    }
+    for (let i = state.visitors.length - 1; i >= 0; i--) {
+      const v = state.visitors[i];
+      v.x += v.vx * dt;
+      v.y += (v.vy + Math.sin(state.time * 4 + v.seed) * 18) * dt;
+      if (v.x < -80 || v.x > W + 80 || v.y > 520) state.visitors.splice(i, 1);
+    }
+  }
+
+  function updateBear(dt) {
+    const bLerp = 1 - Math.exp(-dt * 11);
+
+    if (state.bearMode === "awkward") {
+      state.bearModeTimer -= dt;
+      if (state.bearModeTimer <= 0) {
+        state.bearMode = "basking";
+        state.bearModeTimer = 1.75;
+        triggerAudienceChainReaction();
+      }
+    } else if (state.bearMode === "basking") {
+      state.bearModeTimer -= dt;
+      state.smugSparkle = Math.max(0, state.smugSparkle - dt * 0.45);
+      if (state.bearModeTimer <= 0) {
+        state.bearMode = "idle";
+        state.smugSparkle = 0;
+        state.teacherSwitchTimer = 0;
+        pickNextTeacherPose(true);
+      }
+    } else {
+      state.smugSparkle = Math.max(0, state.smugSparkle - dt * 2);
+    }
+
+    if (state.drag.active) {
+      const dx = clamp(state.drag.dx, -160, 160);
+      const dy = clamp(state.drag.dy, -160, 160);
+      const part = state.drag.part;
+      const target = {
+        bodyY: clamp(dy * 0.18, -28, 36),
+        bodyRot: clamp(dx * 0.004, -0.5, 0.5),
+        headRot: clamp(-dx * 0.005, -0.5, 0.5),
+        lArm: [-0.5, -0.4],
+        rArm: [0.5, 0.4],
+        lLeg: [-0.15, -0.05],
+        rLeg: [0.15, 0.05],
+        sx: 1 - dy * 0.0008,
+        sy: 1 + dy * 0.0008,
+        ball: 0,
+        earMul: 1,
+        torsoMul: 1
+      };
+
+      const pullAng = Math.atan2(dx, dy);
+      if (part === "lArm") {
+        target.lArm = [pullAng, pullAng];
+        target.rLeg = [clamp(-dy * 0.018, -0.3, 2.5), clamp(-dy * 0.02, -0.3, 2.6)];
+      } else if (part === "rArm") {
+        target.rArm = [pullAng, pullAng];
+        target.lLeg = [clamp(dy * 0.018, -2.5, 0.3), clamp(dy * 0.02, -2.6, 0.3)];
+      } else if (part === "lLeg" || part === "rLeg") {
+        target[part] = [pullAng, pullAng];
+        target.earMul = 1 + Math.hypot(dx, dy) * 0.007;
+        target.lArm = [-2.2, -2.4];
+        target.rArm = [2.2, 2.4];
+      } else if (part === "head") {
+        target.torsoMul = clamp(1 - dy * 0.0035, 0.78, 1.45);
+        target.earMul = 1 + Math.abs(dx) * 0.008;
+      } else {
+        target.bodyRot = dx * 0.008;
+        target.lArm = [-1.4 + dy * 0.01, -1.8];
+        target.rArm = [1.4 - dy * 0.01, 1.8];
+      }
+
+      applyBearTarget(target, bLerp);
+    } else if (state.bearMode === "awkward" || state.bearMode === "basking") {
+      const bp = BEAR_POSES[state.bearPoseIdx];
+      applyBearTarget(bp, bLerp);
+    } else {
+      const w = Math.sin(state.time * 2.2);
+      const fidget = Math.sin(state.time * 0.8) > 0.82 ? Math.sin(state.time * 7) * 0.45 : 0;
+      const idleTarget = {
+        bodyY: Math.abs(w) * 4.5,
+        bodyRot: w * 0.06,
+        headRot: -w * 0.08 + fidget * 0.3,
+        lArm: [-0.45 + w * 0.13, -0.35],
+        rArm: [0.45 + w * 0.13 + fidget, 0.35 + fidget * 1.4],
+        lLeg: [-0.14 + w * 0.04, -0.05],
+        rLeg: [0.14 + w * 0.04, 0.05],
+        sx: 1,
+        sy: 1,
+        ball: 0,
+        earMul: 1,
+        torsoMul: 1
+      };
+      applyBearTarget(idleTarget, 1 - Math.exp(-dt * 6));
+    }
+  }
+
+  function applyBearTarget(target, t) {
+    const c = state.bearCurr;
+    c.bodyY = lerp(c.bodyY, target.bodyY, t);
+    c.bodyRot = lerpAngle(c.bodyRot, target.bodyRot, t);
+    c.headRot = lerpAngle(c.headRot, target.headRot, t);
+    for (const k of ["lArm", "rArm", "lLeg", "rLeg"]) {
+      c[k][0] = lerpAngle(c[k][0], target[k][0], t);
+      c[k][1] = lerpAngle(c[k][1], target[k][1], t);
+    }
+    c.sx = lerp(c.sx, target.sx, t);
+    c.sy = lerp(c.sy, target.sy, t);
+    c.ball = lerp(c.ball, target.ball, t);
+    c.earMul = lerp(c.earMul, target.earMul || 1, t);
+    c.torsoMul = lerp(c.torsoMul, target.torsoMul || 1, t);
+  }
+
+  // =========================================================================
+  // Instant Tap & Drag Input — First Tap Anywhere Acts Immediately!
+  // =========================================================================
+  function getCanvasCoords(e) {
+    const rect = canvas.getBoundingClientRect();
+    return {
+      x: ((e.clientX - rect.left) / rect.width) * W,
+      y: ((e.clientY - rect.top) / rect.height) * H
+    };
+  }
+
+  function hitBox(pt, b) {
+    return pt.x >= b.x && pt.x <= b.x + b.w && pt.y >= b.y && pt.y <= b.y + b.h;
+  }
+
+  canvas.addEventListener("pointerdown", (e) => {
+    e.preventDefault();
+    Sound.init();
+    const pt = getCanvasCoords(e);
+
+    // Photo Album Modal
+    if (state.albumOpen) {
+      if (Math.hypot(pt.x - (W - 155), pt.y - 125) < 40 || pt.x < 130 || pt.x > W - 130 || pt.y < 95 || pt.y > H - 85) {
+        state.albumOpen = false;
+        state.selectedPhotoIdx = -1;
+        Sound.tone(440, 0.12, 0, 0.18);
+        return;
+      }
+      const list = state.photos.slice(-15);
+      for (let i = 0; i < list.length; i++) {
+        const px = 255 + (i % 5) * 190;
+        const py = 220 + Math.floor(i / 5) * 175;
+        if (Math.abs(pt.x - px) < 68 && Math.abs(pt.y - py) < 76) {
+          state.selectedPhotoIdx = i;
+          Sound.playSmugPose(list[i].poseId);
+          return;
+        }
+      }
+      return;
+    }
+
+    // Top HUD controls
+    if (hitBox(pt, UI.soundBtn)) {
+      Sound.setMute(!Sound.muted);
+      return;
+    }
+    if (hitBox(pt, UI.albumBtn) || (pt.x >= 52 && pt.x <= 242 && pt.y >= 210 && pt.y <= 530 && state.photos.length > 0)) {
+      state.albumOpen = true;
+      Sound.tone(660, 0.15, 0, 0.2);
+      return;
+    }
+    if (hitBox(pt, UI.costumeBtn)) {
+      if (state.unlockedCostume > 0) {
+        state.activeCostume = (state.activeCostume + 1) % (state.unlockedCostume + 1);
+        state.bearCurr.sy = 1.15;
+        Sound.tone(587, 0.15, 0, 0.22, "triangle", 784);
+      } else {
+        Sound.tone(330, 0.12, 0, 0.14);
+      }
+      return;
+    }
+    if (hitBox(pt, UI.flowerBadge) || (pt.x >= 1020 && pt.x <= 1225 && pt.y >= 420 && pt.y <= 605 && state.pileBouquets.length > 0)) {
+      state.pileBouquets.forEach((fb) => { fb.hop = 1; });
+      state.pileBounce = 1;
+      Sound.tone(523, 0.16, 0, 0.2, "triangle", 659);
+      return;
+    }
+    for (const sb of UI.stageBtns) {
+      if (Math.hypot(pt.x - sb.x, pt.y - sb.y) <= sb.r + 6) {
+        if (sb.idx <= state.maxUnlockedStage) {
+          advanceToStage(sb.idx);
+        }
+        return;
+      }
+    }
+
+    // 1. Check Bear Hit Zones (Generous forgiving radius for 5-year-old touch & drag!)
+    const parts = getBearPartCenters();
+    let bestPart = null;
+    let bestDist = Infinity;
+    for (const p of parts) {
+      const d = Math.hypot(pt.x - p.x, pt.y - p.y);
+      if (d <= p.r + 48 && d < bestDist) {
+        bestDist = d;
+        bestPart = p.key;
+      }
+    }
+
+    if (bestPart) {
+      try { canvas.setPointerCapture(e.pointerId); } catch (_) {}
+      state.drag.active = true;
+      state.drag.pointerId = e.pointerId;
+      state.drag.part = bestPart;
+      state.drag.startX = pt.x;
+      state.drag.startY = pt.y;
+      state.drag.currX = pt.x;
+      state.drag.currY = pt.y;
+      state.drag.dx = 0;
+      state.drag.dy = 0;
+      state.bearMode = "dragging";
+      Sound.playStretch(20);
+      return;
+    }
+
+    // 2. Tapping Teacher switches teacher's example pose immediately!
+    if (Math.hypot(pt.x - state.teacherX, pt.y - state.teacherY) < 120) {
+      state.teacherSwitchTimer = 0;
+      pickNextTeacherPose(true);
+      return;
+    }
+
+    // 3. Tapping an Audience Spectator makes them cheer & toss a bouquet right away!
+    if (pt.y >= STAGE_EDGE_Y) {
+      let nearest = null;
+      let nd = Infinity;
+      state.audience.forEach((sp) => {
+        const d = Math.hypot(pt.x - sp.baseX, pt.y - (sp.baseY - 12));
+        if (d < nd) { nd = d; nearest = sp; }
+      });
+      if (nearest && nd < 95) {
+        nearest.reactDelay = 0;
+        nearest.reactTimer = 1.6;
+        nearest.reactType = "cheer";
+        nearest.bubble = "♥";
+        Sound.playSoftClap(0, ((nearest.baseX / W) - 0.5) * 1.5, 0.7);
+        spawnBouquetToStageRight(nearest.baseX, nearest.baseY - 26, false, 0);
+        return;
+      }
+    }
+
+    // 4. Tapping anywhere else on stage lets the child immediately drag/trigger Bear's funny pose without dead clicks!
+    try { canvas.setPointerCapture(e.pointerId); } catch (_) {}
+    state.drag.active = true;
+    state.drag.pointerId = e.pointerId;
+    state.drag.part = pt.y < state.bearY - 20 ? "lArm" : "torso";
+    state.drag.startX = pt.x;
+    state.drag.startY = pt.y;
+    state.drag.currX = pt.x;
+    state.drag.currY = pt.y;
+    state.drag.dx = 0;
+    state.drag.dy = 0;
+    state.bearMode = "dragging";
+    Sound.playStretch(20);
+  });
+
+  canvas.addEventListener("pointermove", (e) => {
+    const pt = getCanvasCoords(e);
+    if (state.drag.active && e.pointerId === state.drag.pointerId) {
+      state.drag.currX = pt.x;
+      state.drag.currY = pt.y;
+      state.drag.dx = pt.x - state.drag.startX;
+      state.drag.dy = pt.y - state.drag.startY;
+      Sound.playStretch(Math.hypot(state.drag.dx, state.drag.dy));
+    }
+  });
+
+  function finishDrag(e) {
+    if (!state.drag.active || (e && e.pointerId !== state.drag.pointerId)) return;
+    state.drag.active = false;
+    triggerSmugPose(state.drag.part, state.drag.dx, state.drag.dy);
+  }
+
+  canvas.addEventListener("pointerup", finishDrag);
+  canvas.addEventListener("pointercancel", finishDrag);
+
+  // =========================================================================
+  // Main Render Loop
+  // =========================================================================
+  let lastTS = performance.now();
+
+  function frame(ts) {
+    const dt = Math.max(0, Math.min((ts - lastTS) / 1000, 0.05));
+    lastTS = ts;
+
+    update(dt);
+
+    ctx.clearRect(0, 0, W, H);
+    drawStageEnvironment();
+
+    // Stage-Left Photo Easel & Stage-Right Flower Mountain Stand
+    drawStageLeftPhotoEasel();
+    drawStageRightFlowerStand();
+
+    // Teacher & Clumsy Bear on Center Stage
+    drawTeacher(ctx, state.teacherX, state.teacherY);
+    const isSmugFace = state.bearMode === "awkward" || state.bearMode === "basking";
+    drawBearCharacter(ctx, state.bearX, state.bearY, state.bearCurr, isSmugFace, state.smugVariant, state.activeCostume);
+    drawBearInteractionGuides();
+
+    // Flying Polaroids, Bouquets & Confetti
+    drawFlyingAccumulations();
+
+    // Compact, Bright, Living Audience Pit
+    drawAudiencePit();
+
+    // Top HUD & Optional Enlarged Photo Board Modal
+    drawHUD();
+    drawPhotoAlbumModal();
+
+    // Gentle shutter flash & stage transition glow
+    if (state.cameraFlash > 0) {
+      ctx.fillStyle = `rgba(255, 253, 240, ${state.cameraFlash * 0.24})`;
+      ctx.fillRect(0, 0, W, H);
+    }
+    if (state.transitionFlash > 0) {
+      ctx.fillStyle = `rgba(255, 250, 225, ${state.transitionFlash * 0.42})`;
+      ctx.fillRect(0, 0, W, H);
+    }
+
+    requestAnimationFrame(frame);
+  }
+
+  requestAnimationFrame(frame);
+})();
+</script>
+</body>
+</html>
