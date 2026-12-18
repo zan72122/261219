@@ -1,0 +1,3044 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+<title>うしろのめをとじさせる</title>
+<style>
+  * {
+    box-sizing: border-box;
+    margin: 0;
+    padding: 0;
+    user-select: none;
+    -webkit-user-select: none;
+    -webkit-touch-callout: none;
+  }
+  html, body {
+    width: 100%;
+    height: 100%;
+    overflow: hidden;
+    background-color: #101424;
+    touch-action: none;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+  }
+  canvas {
+    display: block;
+    touch-action: none;
+    box-shadow: 0 0 36px rgba(0, 0, 0, 0.75);
+  }
+</style>
+</head>
+<body>
+<canvas id="gameCanvas"></canvas>
+<script>
+(function() {
+  "use strict";
+
+  const canvas = document.getElementById("gameCanvas");
+  const ctx = canvas.getContext("2d");
+
+  // iPad横画面 フルキャンバス仮想解像度（上下の黒い圧迫帯を廃止し、画面全体をお部屋に）
+  const VW = 1200;
+  const VH = 800;
+
+  let scale = 1;
+  let dpr = Math.min(window.devicePixelRatio || 1, 2);
+
+  function resize() {
+    dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const winW = window.innerWidth;
+    const winH = window.innerHeight;
+    scale = Math.min(winW / VW, winH / VH);
+    const cssW = Math.floor(VW * scale);
+    const cssH = Math.floor(VH * scale);
+    canvas.style.width = cssW + "px";
+    canvas.style.height = cssH + "px";
+    canvas.width = Math.floor(VW * scale * dpr);
+    canvas.height = Math.floor(VH * scale * dpr);
+  }
+  window.addEventListener("resize", resize);
+  resize();
+
+  function rRect(x, y, w, h, r) {
+    const rr = Math.min(r, w * 0.5, h * 0.5);
+    ctx.beginPath();
+    ctx.moveTo(x + rr, y);
+    ctx.arcTo(x + w, y, x + w, y + h, rr);
+    ctx.arcTo(x + w, y + h, x, y + h, rr);
+    ctx.arcTo(x, y + h, x, y, rr);
+    ctx.arcTo(x, y, x + w, y, rr);
+    ctx.closePath();
+  }
+
+  function lerp(a, b, t) {
+    return a + (b - a) * t;
+  }
+
+  function clamp(v, min, max) {
+    return v < min ? min : v > max ? max : v;
+  }
+
+  function lerpColor(c1, c2, t) {
+    return [
+      Math.round(lerp(c1[0], c2[0], t)),
+      Math.round(lerp(c1[1], c2[1], t)),
+      Math.round(lerp(c1[2], c2[2], t))
+    ];
+  }
+
+  function rgbStr(c, a) {
+    if (a !== undefined) return "rgba(" + c[0] + "," + c[1] + "," + c[2] + "," + a + ")";
+    return "rgb(" + c[0] + "," + c[1] + "," + c[2] + ")";
+  }
+
+  // =========================================================================
+  // WebAudio 手続き合成サウンド（驚かせない、静かで小さい音のみ）
+  // =========================================================================
+  const Sound = {
+    ctx: null,
+    muted: false,
+    init() {
+      if (!this.ctx) {
+        const AC = window.AudioContext || window.webkitAudioContext;
+        if (AC) {
+          this.ctx = new AC();
+        }
+      }
+      if (this.ctx && this.ctx.state === "suspended") {
+        this.ctx.resume();
+      }
+    },
+    canPlay() {
+      return this.ctx && !this.muted && this.ctx.state === "running";
+    },
+    playTick(high) {
+      if (!this.canPlay()) return;
+      const now = this.ctx.currentTime;
+      const osc = this.ctx.createOscillator();
+      const gain = this.ctx.createGain();
+      osc.type = "sine";
+      osc.frequency.setValueAtTime(high ? 430 : 355, now);
+      osc.frequency.exponentialRampToValueAtTime(145, now + 0.03);
+      gain.gain.setValueAtTime(0.007, now);
+      gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.035);
+      osc.connect(gain);
+      gain.connect(this.ctx.destination);
+      osc.start(now);
+      osc.stop(now + 0.04);
+    },
+    playEyeOpen() {
+      if (!this.canPlay()) return;
+      const now = this.ctx.currentTime;
+      const osc = this.ctx.createOscillator();
+      const gain = this.ctx.createGain();
+      osc.type = "sine";
+      osc.frequency.setValueAtTime(196, now);
+      osc.frequency.linearRampToValueAtTime(234, now + 0.42);
+      gain.gain.setValueAtTime(0.0001, now);
+      gain.gain.linearRampToValueAtTime(0.015, now + 0.16);
+      gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.48);
+      osc.connect(gain);
+      gain.connect(this.ctx.destination);
+      osc.start(now);
+      osc.stop(now + 0.5);
+    },
+    playTurn() {
+      if (!this.canPlay()) return;
+      const now = this.ctx.currentTime;
+      const osc = this.ctx.createOscillator();
+      const gain = this.ctx.createGain();
+      osc.type = "triangle";
+      osc.frequency.setValueAtTime(350, now);
+      osc.frequency.exponentialRampToValueAtTime(240, now + 0.16);
+      gain.gain.setValueAtTime(0.001, now);
+      gain.gain.linearRampToValueAtTime(0.032, now + 0.03);
+      gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.18);
+      osc.connect(gain);
+      gain.connect(this.ctx.destination);
+      osc.start(now);
+      osc.stop(now + 0.2);
+    },
+    playCover(kind) {
+      if (!this.canPlay()) return;
+      const now = this.ctx.currentTime;
+      const len = Math.floor(this.ctx.sampleRate * 0.18);
+      const buf = this.ctx.createBuffer(1, len, this.ctx.sampleRate);
+      const data = buf.getChannelData(0);
+      for (let i = 0; i < len; i++) {
+        const env = Math.sin((i / len) * Math.PI);
+        data[i] = (Math.random() * 2 - 1) * env;
+      }
+      const src = this.ctx.createBufferSource();
+      src.buffer = buf;
+      const filter = this.ctx.createBiquadFilter();
+      filter.type = "lowpass";
+      filter.frequency.setValueAtTime(kind === "box" ? 410 : 660, now);
+      const gain = this.ctx.createGain();
+      gain.gain.setValueAtTime(0.026, now);
+      gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.18);
+      src.connect(filter);
+      filter.connect(gain);
+      gain.connect(this.ctx.destination);
+      src.start(now);
+
+      const osc = this.ctx.createOscillator();
+      const og = this.ctx.createGain();
+      osc.type = "sine";
+      osc.frequency.setValueAtTime(kind === "box" ? 280 : 410, now + 0.02);
+      osc.frequency.exponentialRampToValueAtTime(340, now + 0.19);
+      og.gain.setValueAtTime(0.022, now + 0.02);
+      og.gain.exponentialRampToValueAtTime(0.0001, now + 0.21);
+      osc.connect(og);
+      og.connect(this.ctx.destination);
+      osc.start(now + 0.02);
+      osc.stop(now + 0.23);
+    },
+    playChain() {
+      if (!this.canPlay()) return;
+      const now = this.ctx.currentTime;
+      const osc = this.ctx.createOscillator();
+      const gain = this.ctx.createGain();
+      osc.type = "sine";
+      osc.frequency.setValueAtTime(315, now);
+      osc.frequency.linearRampToValueAtTime(295, now + 0.38);
+      gain.gain.setValueAtTime(0.0001, now);
+      gain.gain.linearRampToValueAtTime(0.014, now + 0.14);
+      gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.42);
+      osc.connect(gain);
+      gain.connect(this.ctx.destination);
+      osc.start(now);
+      osc.stop(now + 0.44);
+    },
+    playStarReward() {
+      if (!this.canPlay()) return;
+      const notes = [523.25, 587.33, 659.25, 783.99, 1046.5];
+      const now = this.ctx.currentTime;
+      notes.forEach((freq, idx) => {
+        const t = now + idx * 0.23;
+        const osc = this.ctx.createOscillator();
+        const gain = this.ctx.createGain();
+        osc.type = "sine";
+        osc.frequency.setValueAtTime(freq, t);
+        gain.gain.setValueAtTime(0.0001, t);
+        gain.gain.linearRampToValueAtTime(0.028, t + 0.04);
+        gain.gain.exponentialRampToValueAtTime(0.0001, t + 0.9);
+        osc.connect(gain);
+        gain.connect(this.ctx.destination);
+        osc.start(t);
+        osc.stop(t + 0.95);
+      });
+    },
+    playNewFacePop() {
+      if (!this.canPlay()) return;
+      const now = this.ctx.currentTime;
+      const freqs = [392.0, 493.88, 587.33];
+      freqs.forEach((f, i) => {
+        const osc = this.ctx.createOscillator();
+        const gain = this.ctx.createGain();
+        osc.type = "sine";
+        osc.frequency.setValueAtTime(f, now + i * 0.1);
+        gain.gain.setValueAtTime(0.0001, now + i * 0.1);
+        gain.gain.linearRampToValueAtTime(0.02, now + i * 0.1 + 0.04);
+        gain.gain.exponentialRampToValueAtTime(0.0001, now + i * 0.1 + 0.45);
+        osc.connect(gain);
+        gain.connect(this.ctx.destination);
+        osc.start(now + i * 0.1);
+        osc.stop(now + i * 0.1 + 0.48);
+      });
+    },
+    playDawn() {
+      if (!this.canPlay()) return;
+      const freqs = [261.63, 329.63, 392.0, 523.25];
+      const now = this.ctx.currentTime;
+      freqs.forEach((f, i) => {
+        const osc = this.ctx.createOscillator();
+        const gain = this.ctx.createGain();
+        osc.type = "sine";
+        osc.frequency.setValueAtTime(f, now + i * 0.12);
+        gain.gain.setValueAtTime(0.0001, now + i * 0.12);
+        gain.gain.linearRampToValueAtTime(0.018, now + i * 0.12 + 0.35);
+        gain.gain.exponentialRampToValueAtTime(0.0001, now + i * 0.12 + 2.0);
+        osc.connect(gain);
+        gain.connect(this.ctx.destination);
+        osc.start(now + i * 0.12);
+        osc.stop(now + i * 0.12 + 2.1);
+      });
+    }
+  };
+
+  // =========================================================================
+  // 時間帯（短い遊びでも夕方→夜→深夜→明け方と次の夜の顔増加がしっかり届く42秒周期）
+  // =========================================================================
+  const CYCLE_SECONDS = 42;
+  let worldClock = 0;
+  let cycleTime = 0;
+  let nightCount = 1;
+
+  // 最初の夜は4体から始めてすぐ全員閉じられるようにし、閉じさせた数と夜の進行で最大12体へ増える
+  let activeFaceLimit = 4;
+
+  const PALETTES = [
+    { // 段階1: 夕方の薄明かり
+      wall: [104, 84, 106],
+      floor: [82, 62, 68],
+      skyTop: [132, 82, 125],
+      skyBot: [235, 146, 108],
+      beam: [255, 195, 136],
+      beamAlpha: 0.16,
+      ambientDark: 0.12
+    },
+    { // 段階2: 夜の暗さ
+      wall: [58, 66, 96],
+      floor: [48, 46, 66],
+      skyTop: [24, 32, 64],
+      skyBot: [54, 68, 114],
+      beam: [185, 210, 255],
+      beamAlpha: 0.16,
+      ambientDark: 0.28
+    },
+    { // 段階3: 深夜の静けさ
+      wall: [38, 45, 72],
+      floor: [32, 32, 50],
+      skyTop: [12, 16, 36],
+      skyBot: [28, 38, 74],
+      beam: [170, 202, 255],
+      beamAlpha: 0.22,
+      ambientDark: 0.42
+    },
+    { // 段階4: 明け方の光
+      wall: [102, 108, 136],
+      floor: [86, 80, 96],
+      skyTop: [96, 132, 178],
+      skyBot: [246, 192, 178],
+      beam: [255, 230, 205],
+      beamAlpha: 0.20,
+      ambientDark: 0.08
+    }
+  ];
+
+  function getPhaseIndex(progress) {
+    if (progress < 0.24) return 0;
+    if (progress < 0.54) return 1;
+    if (progress < 0.84) return 2;
+    return 3;
+  }
+
+  function getInterpolatedPalette(progress) {
+    let i0, i1, localT;
+    if (progress < 0.24) {
+      i0 = 0; i1 = 1;
+      localT = clamp((progress - 0.16) / 0.08, 0, 1);
+    } else if (progress < 0.54) {
+      i0 = 1; i1 = 2;
+      localT = clamp((progress - 0.46) / 0.08, 0, 1);
+    } else if (progress < 0.84) {
+      i0 = 2; i1 = 3;
+      localT = clamp((progress - 0.76) / 0.08, 0, 1);
+    } else {
+      i0 = 3; i1 = 0;
+      localT = clamp((progress - 0.94) / 0.06, 0, 1);
+    }
+    const p0 = PALETTES[i0];
+    const p1 = PALETTES[i1];
+    return {
+      wall: lerpColor(p0.wall, p1.wall, localT),
+      floor: lerpColor(p0.floor, p1.floor, localT),
+      skyTop: lerpColor(p0.skyTop, p1.skyTop, localT),
+      skyBot: lerpColor(p0.skyBot, p1.skyBot, localT),
+      beam: lerpColor(p0.beam, p1.beam, localT),
+      beamAlpha: lerp(p0.beamAlpha, p1.beamAlpha, localT),
+      ambientDark: lerp(p0.ambientDark, p1.ambientDark, localT)
+    };
+  }
+
+  // =========================================================================
+  // 画面の隅に小さくはっきり表示する明るい収集帯（2種類）
+  // (1) 左上の明るい細帯：閉じさせた目の月の印
+  // (2) 左下の明るい細帯：使ったタオルや布団などの道具アイコン
+  // =========================================================================
+  const moonMarks = [];
+  const usedToolMarks = [];
+  const flyingParticles = [];
+  let totalClosedCount = 0;
+
+  function getTopPillWidth() {
+    const visibleCount = Math.min(moonMarks.length, 16);
+    return Math.max(158, 92 + visibleCount * 22 + 18);
+  }
+
+  function getBottomPillWidth() {
+    const visibleCount = Math.min(usedToolMarks.length, 14);
+    return Math.max(126, 52 + visibleCount * 28 + 18);
+  }
+
+  function addMoonMark(fromX, fromY) {
+    totalClosedCount++;
+    const visibleIdx = Math.min(moonMarks.length, 15);
+    const tx = 96 + visibleIdx * 22;
+    const ty = 28;
+    flyingParticles.push({
+      x: fromX, y: fromY,
+      tx, ty,
+      t: 0,
+      kind: "moon",
+      onArrive: () => {
+        moonMarks.push({ pop: 1.0 });
+      }
+    });
+  }
+
+  function addUsedToolMark(toolType, fromX, fromY) {
+    const visibleIdx = Math.min(usedToolMarks.length, 13);
+    const tx = 56 + visibleIdx * 28;
+    const ty = VH - 28;
+    flyingParticles.push({
+      x: fromX, y: fromY,
+      tx, ty,
+      t: 0,
+      kind: "tool",
+      toolType,
+      onArrive: () => {
+        usedToolMarks.push({ type: toolType, pop: 1.0 });
+      }
+    });
+  }
+
+  // =========================================================================
+  // 星が静かに降るごほうび＆漂うほこりパーティクル
+  // =========================================================================
+  let starRewardTimer = 0;
+  let rewardBannerAlpha = 0;
+  let hadOpenFaceSinceLastReward = true;
+  const rewardStars = [];
+  const dustMotes = [];
+  const appearSparkles = [];
+
+  for (let i = 0; i < 26; i++) {
+    dustMotes.push({
+      x: Math.random() * VW,
+      y: 40 + Math.random() * (VH - 80),
+      r: 1.3 + Math.random() * 2.0,
+      vx: -4 + Math.random() * 8,
+      vy: -3 - Math.random() * 5,
+      phase: Math.random() * Math.PI * 2
+    });
+  }
+
+  function triggerStarReward() {
+    starRewardTimer = 4.6;
+    rewardBannerAlpha = 1.0;
+    hadOpenFaceSinceLastReward = false;
+    Sound.playStarReward();
+    for (let i = 0; i < 56; i++) {
+      rewardStars.push({
+        x: 50 + Math.random() * (VW - 100),
+        y: -15 - Math.random() * 240,
+        vy: 42 + Math.random() * 56,
+        vx: -14 + Math.random() * 28,
+        size: 7 + Math.random() * 9,
+        rot: Math.random() * Math.PI * 2,
+        vrot: -1.6 + Math.random() * 3.2,
+        alpha: 1.0
+      });
+    }
+  }
+
+  function spawnFaceAppearSparkles(x, y) {
+    for (let i = 0; i < 12; i++) {
+      const a = (i / 12) * Math.PI * 2;
+      appearSparkles.push({
+        x, y,
+        vx: Math.cos(a) * (32 + Math.random() * 24),
+        vy: Math.sin(a) * (32 + Math.random() * 24),
+        life: 1.0
+      });
+    }
+  }
+
+  // =========================================================================
+  // 顔のある物 12個（一回り大きく、開いた目も大きくはっきり！）
+  // 最初の夜は4個（クマ・額縁の絵・ウサギ・振り子時計）だけ登場し、全員閉じやすくする。
+  // 閉じさせた数が溜まるたびに次の夜で6→8→10→12個へと目に見えて増える！
+  // =========================================================================
+  const FACES = [
+    // --- 最初の夜からいる基本の4体（開いているのは最初の2体だけで、すぐ全員閉じて星が降る！） ---
+    {
+      id: "bear",
+      kind: "bear",
+      homeX: 895, homeY: 430, r: 62,
+      movable: true,
+      unlockedAt: 0
+    },
+    {
+      id: "painting",
+      kind: "painting",
+      homeX: 374, homeY: 205, r: 62,
+      movable: false,
+      unlockedAt: 0
+    },
+    {
+      id: "rabbit",
+      kind: "rabbit",
+      homeX: 552, homeY: 615, r: 58,
+      movable: true,
+      unlockedAt: 0
+    },
+    {
+      id: "clock",
+      kind: "clock",
+      homeX: 748, homeY: 184, r: 56,
+      movable: false,
+      unlockedAt: 0
+    },
+    // --- 閉じさせた数が溜まると次の夜からどんどん増える仲間たち（最大12体） ---
+    {
+      id: "doll",
+      kind: "doll",
+      homeX: 215, homeY: 230, r: 50,
+      movable: true,
+      unlockedAt: 2
+    },
+    {
+      id: "cat",
+      kind: "cat",
+      homeX: 146, homeY: 540, r: 54,
+      movable: true,
+      unlockedAt: 2
+    },
+    {
+      id: "robot",
+      kind: "robot",
+      homeX: 222, homeY: 348, r: 48,
+      movable: true,
+      unlockedAt: 5
+    },
+    {
+      id: "owl",
+      kind: "owl",
+      homeX: 566, homeY: 404, r: 48,
+      movable: true,
+      unlockedAt: 5
+    },
+    {
+      id: "dog",
+      kind: "dog",
+      homeX: 805, homeY: 642, r: 55,
+      movable: true,
+      unlockedAt: 8
+    },
+    {
+      id: "matryoshka",
+      kind: "matryoshka",
+      homeX: 1052, homeY: 628, r: 48,
+      movable: true,
+      unlockedAt: 8
+    },
+    {
+      id: "frog",
+      kind: "frog",
+      homeX: 968, homeY: 224, r: 46,
+      movable: true,
+      unlockedAt: 11
+    },
+    {
+      id: "moonlamp",
+      kind: "moonlamp",
+      homeX: 646, homeY: 332, r: 45,
+      movable: false,
+      unlockedAt: 11
+    }
+  ];
+
+  FACES.forEach((f, idx) => {
+    f.x = f.homeX;
+    f.y = f.homeY;
+    // 開始時にクマと絵の2つが目を開けていて、2つ閉じればすぐ最初の「星が降るごほうび」を体験できる
+    f.state = (idx === 0 || idx === 1) ? "open" : "sleeping";
+    f.openAmount = (idx === 0 || idx === 1) ? 1 : 0;
+    f.turnAnim = 0;
+    f.coverTool = null;
+    f.inBedQuilt = false;
+    f.holdTimer = 0;
+    f.openTimer = 0;
+    f.chainTarget = null;
+    f.chainProgress = 0;
+    f.breathPhase = idx * 0.85;
+    f.cooldown = 3.2 + idx * 1.1;
+    f.appearScale = idx < activeFaceLimit ? 1 : 0;
+  });
+
+  // ベッドの大布団ゾーン（ぬいぐるみをドラッグして潜らせることができる）
+  const BED_QUILT_ZONE = { x: 808, y: 440, w: 335, h: 145 };
+
+  // 備え付けスライドカーテン（本棚カーテン＆窓カーテン：ドラッグで閉めて顔を隠せる）
+  const FIXED_CURTAINS = [
+    {
+      id: "shelfCurtain",
+      x: 148, y: 174, w: 160, h: 235,
+      closed: 0,
+      coversIds: ["doll", "robot"]
+    },
+    {
+      id: "windowRightCurtain",
+      x: 584, y: 136, w: 110, h: 236,
+      closed: 0,
+      coversIds: ["moonlamp"]
+    }
+  ];
+
+  // =========================================================================
+  // 隠す道具 6種（半透明の泡をやめ、大きくはっきりした不透明イラスト＋影＋輪郭線に！）
+  // タオル・帽子・布団・箱・遮光カーテン布・アイマスク
+  // =========================================================================
+  const TOOLS = [
+    { id: "towel",   type: "towel",   homeX: 472, homeY: 454, r: 44 }, // タンスの上の水色しまタオル
+    { id: "hat",     type: "hat",     homeX: 726, homeY: 595, r: 44 }, // ベッド手前床のとんがりナイトキャップ帽子
+    { id: "futon",   type: "futon",   homeX: 1090, homeY: 520, r: 48 }, // ベッド足元のふかふか星布団
+    { id: "box",     type: "box",     homeX: 374, homeY: 646, r: 46 }, // おもちゃ箱横のしっかりした木箱
+    { id: "curtain", type: "curtain", homeX: 466, homeY: 344, r: 42 }, // 窓台のリング付きカーテン布
+    { id: "mask",    type: "mask",    homeX: 1005, homeY: 425, r: 40 }  // 枕元のふわふわアイマスク
+  ];
+
+  TOOLS.forEach((t, i) => {
+    t.x = t.homeX;
+    t.y = t.homeY;
+    t.available = true;
+    t.respawnTimer = 0;
+    t.appearScale = 1;
+    t.phase = i * 1.1;
+  });
+
+  // =========================================================================
+  // 操作・よそ見位置・ターゲットハイライト管理
+  // =========================================================================
+  let focusX = 260;
+  let focusY = 580;
+  let drag = null;
+  let tutorialDone = false;
+  const soundBtnRect = { x: VW - 56, y: 12, w: 42, h: 40 };
+  let dawnChimePlayed = false;
+  let lastPendulumSide = 1;
+
+  function getActiveFaces() {
+    return FACES.slice(0, activeFaceLimit);
+  }
+
+  function isCoveredByFixedCurtain(face) {
+    for (let i = 0; i < FIXED_CURTAINS.length; i++) {
+      const fc = FIXED_CURTAINS[i];
+      if (fc.closed > 0.65 && fc.coversIds.indexOf(face.id) !== -1) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  function isFaceSafelyClosed(face) {
+    if (isCoveredByFixedCurtain(face)) return true;
+    return face.state === "sleeping" || face.state === "turned" || face.state === "covered";
+  }
+
+  function canPlaceToolOnFace(face) {
+    return !isCoveredByFixedCurtain(face);
+  }
+
+  function unlockMoreFacesForNextNight() {
+    const prevLimit = activeFaceLimit;
+    // 1晩進むごと、さらに閉じさせた数が多いほど一度に2〜3体増えてすぐ賑やかになる
+    let target = activeFaceLimit + 2;
+    if (totalClosedCount >= 4) target = Math.max(target, 6);
+    if (totalClosedCount >= 7) target = Math.max(target, 8);
+    if (totalClosedCount >= 10) target = Math.max(target, 10);
+    if (totalClosedCount >= 13) target = Math.max(target, 12);
+    activeFaceLimit = Math.min(FACES.length, target);
+
+    if (activeFaceLimit > prevLimit) {
+      Sound.playNewFacePop();
+      for (let i = prevLimit; i < activeFaceLimit; i++) {
+        const nf = FACES[i];
+        nf.appearScale = 0.05;
+        nf.state = "sleeping";
+        nf.openAmount = 0;
+        nf.cooldown = 1.2 + (i - prevLimit) * 1.0;
+        spawnFaceAppearSparkles(nf.homeX, nf.homeY);
+      }
+    }
+  }
+
+  function closeFaceWithAction(face, mode, toolType) {
+    const wasOpenOrWaking = (face.state === "open" || face.state === "waking");
+    face.openAmount = 0;
+    face.openTimer = 0;
+    face.chainTarget = null;
+    face.chainProgress = 0;
+
+    if (mode === "turn") {
+      face.state = "turned";
+      face.coverTool = null;
+      face.inBedQuilt = false;
+      face.holdTimer = 14 + Math.random() * 7;
+      Sound.playTurn();
+    } else if (mode === "cover") {
+      face.state = "covered";
+      face.coverTool = toolType;
+      face.inBedQuilt = false;
+      face.holdTimer = 16 + Math.random() * 8;
+      Sound.playCover(toolType);
+      addUsedToolMark(toolType, face.x, face.y);
+    } else if (mode === "bedQuilt") {
+      face.state = "covered";
+      face.coverTool = "futon";
+      face.inBedQuilt = true;
+      face.x = 935 + (Math.random() * 70 - 35);
+      face.y = 486;
+      face.holdTimer = 17 + Math.random() * 8;
+      Sound.playCover("futon");
+      addUsedToolMark("futon", face.x, face.y);
+    } else {
+      face.state = "sleeping";
+      face.holdTimer = 8 + Math.random() * 5;
+      Sound.playTurn();
+    }
+
+    if (wasOpenOrWaking) {
+      tutorialDone = true;
+      addMoonMark(face.x, face.y - 24);
+      checkAllClosedReward();
+    }
+  }
+
+  function checkAllClosedReward() {
+    if (!hadOpenFaceSinceLastReward || starRewardTimer > 0) return;
+    const list = getActiveFaces();
+    const allSafe = list.every(f => isFaceSafelyClosed(f));
+    if (allSafe) {
+      triggerStarReward();
+      // 全部閉じて星が降ったごほうびの後、少し早めにお部屋の段階も進みやすくしてテンポよく次の夜へ繋ぐ
+      if (cycleTime < CYCLE_SECONDS * 0.72) {
+        cycleTime = Math.min(CYCLE_SECONDS * 0.76, cycleTime + 5.5);
+      }
+    }
+  }
+
+  // =========================================================================
+  // ポインター入力（タップ＆ドラッグのみ・文字なし）
+  // =========================================================================
+  function toVirtualCoords(e) {
+    const rect = canvas.getBoundingClientRect();
+    return {
+      x: (e.clientX - rect.left) / scale,
+      y: (e.clientY - rect.top) / scale
+    };
+  }
+
+  canvas.addEventListener("pointerdown", function(e) {
+    e.preventDefault();
+    Sound.init();
+    const p = toVirtualCoords(e);
+
+    // 右上のサウンド切り替えボタン
+    if (
+      p.x >= soundBtnRect.x && p.x <= soundBtnRect.x + soundBtnRect.w &&
+      p.y >= soundBtnRect.y && p.y <= soundBtnRect.y + soundBtnRect.h
+    ) {
+      Sound.muted = !Sound.muted;
+      return;
+    }
+
+    focusX = p.x;
+    focusY = p.y;
+
+    // 1. 隠す道具のドラッグ判定（当たり判定も広めに）
+    for (let i = TOOLS.length - 1; i >= 0; i--) {
+      const t = TOOLS[i];
+      if (!t.available) continue;
+      const dx = p.x - t.x;
+      const dy = p.y - t.y;
+      if (dx * dx + dy * dy <= (t.r + 14) * (t.r + 14)) {
+        drag = {
+          kind: "tool",
+          tool: t,
+          pointerId: e.pointerId,
+          offsetX: t.x - p.x,
+          offsetY: t.y - p.y
+        };
+        return;
+      }
+    }
+
+    // 2. 備え付けカーテンのドラッグ判定
+    for (let i = 0; i < FIXED_CURTAINS.length; i++) {
+      const fc = FIXED_CURTAINS[i];
+      const handleX = fc.x + fc.w * fc.closed;
+      if (
+        p.x >= fc.x - 18 && p.x <= fc.x + fc.w + 20 &&
+        p.y >= fc.y && p.y <= fc.y + fc.h
+      ) {
+        if (Math.abs(p.x - handleX) < 38 || p.y < fc.y + 34) {
+          drag = {
+            kind: "fixedCurtain",
+            curtain: fc,
+            pointerId: e.pointerId
+          };
+          return;
+        }
+      }
+    }
+
+    // 3. 顔のある物のドラッグ/スワイプ判定
+    const list = getActiveFaces();
+    for (let i = list.length - 1; i >= 0; i--) {
+      const f = list[i];
+      if (isCoveredByFixedCurtain(f)) continue;
+      const dx = p.x - f.x;
+      const dy = p.y - f.y;
+      if (dx * dx + dy * dy <= (f.r + 14) * (f.r + 14)) {
+        drag = {
+          kind: "face",
+          face: f,
+          pointerId: e.pointerId,
+          startX: p.x,
+          startY: p.y,
+          origX: f.x,
+          origY: f.y,
+          swiped: false
+        };
+        return;
+      }
+    }
+  }, { passive: false });
+
+  canvas.addEventListener("pointermove", function(e) {
+    if (!drag || drag.pointerId !== e.pointerId) return;
+    e.preventDefault();
+    const p = toVirtualCoords(e);
+    focusX = p.x;
+    focusY = p.y;
+
+    if (drag.kind === "tool") {
+      drag.tool.x = clamp(p.x + drag.offsetX, 44, VW - 44);
+      drag.tool.y = clamp(p.y + drag.offsetY, 44, VH - 44);
+    } else if (drag.kind === "fixedCurtain") {
+      const fc = drag.curtain;
+      const prevClosed = fc.closed;
+      fc.closed = clamp((p.x - fc.x) / fc.w, 0, 1);
+      if (prevClosed <= 0.65 && fc.closed > 0.65) {
+        Sound.playCover("curtain");
+        addUsedToolMark("curtain", fc.x + fc.w * 0.5, fc.y + fc.h * 0.5);
+        const list = getActiveFaces();
+        list.forEach(f => {
+          if (fc.coversIds.indexOf(f.id) !== -1 && (f.state === "open" || f.state === "waking")) {
+            f.state = "sleeping";
+            f.openAmount = 0;
+            f.openTimer = 0;
+            f.chainTarget = null;
+            tutorialDone = true;
+            addMoonMark(f.x, f.y);
+          }
+        });
+        checkAllClosedReward();
+      }
+    } else if (drag.kind === "face") {
+      const f = drag.face;
+      const dx = p.x - drag.startX;
+      const dy = p.y - drag.startY;
+      const dist = Math.hypot(dx, dy);
+
+      if (f.movable && !f.inBedQuilt) {
+        if (dist > 48) {
+          f.x = clamp(p.x, 60, VW - 60);
+          f.y = clamp(p.y, 60, VH - 60);
+        }
+      }
+
+      if (!f.movable && !drag.swiped && Math.abs(dx) > 26) {
+        drag.swiped = true;
+        if (f.state !== "turned") {
+          closeFaceWithAction(f, "turn");
+        }
+      }
+    }
+  }, { passive: false });
+
+  function findClosestDropFace(x, y) {
+    let targetFace = null;
+    let bestDist = 9999;
+    const list = getActiveFaces();
+    for (let i = 0; i < list.length; i++) {
+      const f = list[i];
+      if (!canPlaceToolOnFace(f)) continue;
+      const d = Math.hypot(x - f.x, y - f.y);
+      if (d < f.r + 48 && d < bestDist) {
+        bestDist = d;
+        targetFace = f;
+      }
+    }
+    return targetFace;
+  }
+
+  function endDrag(e) {
+    if (!drag || (e && drag.pointerId !== e.pointerId)) return;
+    const p = e ? toVirtualCoords(e) : { x: focusX, y: focusY };
+
+    if (drag.kind === "tool") {
+      const t = drag.tool;
+      const targetFace = findClosestDropFace(t.x, t.y);
+      if (targetFace) {
+        closeFaceWithAction(targetFace, "cover", t.type);
+        t.available = false;
+        t.respawnTimer = 2.8;
+      }
+      t.x = t.homeX;
+      t.y = t.homeY;
+    } else if (drag.kind === "face") {
+      const f = drag.face;
+      const dx = p.x - drag.startX;
+      const dy = p.y - drag.startY;
+      const inQuilt =
+        f.movable &&
+        f.x >= BED_QUILT_ZONE.x && f.x <= BED_QUILT_ZONE.x + BED_QUILT_ZONE.w &&
+        f.y >= BED_QUILT_ZONE.y && f.y <= BED_QUILT_ZONE.y + BED_QUILT_ZONE.h &&
+        Math.hypot(f.x - drag.origX, f.y - drag.origY) > 42;
+
+      if (inQuilt) {
+        closeFaceWithAction(f, "bedQuilt");
+      } else {
+        f.x = f.homeX;
+        f.y = f.homeY;
+        f.inBedQuilt = false;
+        if (!drag.swiped) {
+          if (Math.abs(dx) >= 20 || dy >= 20 || (f.state === "open" || f.state === "waking")) {
+            closeFaceWithAction(f, "turn");
+          }
+        }
+      }
+    }
+    drag = null;
+  }
+
+  canvas.addEventListener("pointerup", endDrag, { passive: false });
+  canvas.addEventListener("pointercancel", endDrag, { passive: false });
+
+  // =========================================================================
+  // 世界の常時更新（放置しても止まらないアニメ・時間変化・連鎖・蓄積）
+  // =========================================================================
+  let wakeCheckTimer = 2.4;
+
+  function update(dt) {
+    worldClock += dt;
+    cycleTime += dt;
+
+    // 時計の振り子音
+    const pendSide = Math.sin(worldClock * 2.2) >= 0 ? 1 : -1;
+    if (pendSide !== lastPendulumSide) {
+      lastPendulumSide = pendSide;
+      Sound.playTick(pendSide > 0);
+    }
+
+    const progress = clamp(cycleTime / CYCLE_SECONDS, 0, 1);
+    const phaseIdx = getPhaseIndex(progress);
+
+    if (phaseIdx === 3 && !dawnChimePlayed) {
+      dawnChimePlayed = true;
+      Sound.playDawn();
+    }
+
+    // 1晩が終わって次の夜に入るとき、蓄積された月の数に応じて新しい顔が増える！
+    if (cycleTime >= CYCLE_SECONDS) {
+      cycleTime = 0;
+      nightCount++;
+      dawnChimePlayed = false;
+      unlockMoreFacesForNextNight();
+      // 新しい夜の始まりに1〜2体がそっと目を開けて次の遊びへ誘う
+      const list = getActiveFaces();
+      const sleepers = list.filter(f => f.state === "sleeping" && !isCoveredByFixedCurtain(f));
+      if (sleepers.length > 0) {
+        wakeFace(sleepers[sleepers.length - 1]);
+      }
+    }
+
+    // 備え付けカーテンも夜風で少しずつ開く
+    FIXED_CURTAINS.forEach(fc => {
+      if ((!drag || drag.curtain !== fc) && fc.closed > 0) {
+        fc.closed = Math.max(0, fc.closed - dt * 0.03);
+      }
+    });
+
+    // 隠す道具の補充
+    TOOLS.forEach(t => {
+      if (!t.available) {
+        t.respawnTimer -= dt;
+        if (t.respawnTimer <= 0) {
+          t.available = true;
+          t.appearScale = 0.05;
+        }
+      } else if (t.appearScale < 1) {
+        t.appearScale = Math.min(1, t.appearScale + dt * 3.5);
+      }
+    });
+
+    // 顔の状態と連鎖更新
+    const list = getActiveFaces();
+    list.forEach(f => {
+      if (f.appearScale < 1) {
+        f.appearScale = Math.min(1, f.appearScale + dt * 2.6);
+      }
+
+      const targetTurn = f.state === "turned" ? 1 : 0;
+      f.turnAnim = lerp(f.turnAnim, targetTurn, Math.min(1, dt * 9));
+
+      if (f.cooldown > 0) f.cooldown -= dt;
+
+      if (f.state === "turned" || f.state === "covered") {
+        f.holdTimer -= dt;
+        if (f.holdTimer <= 0) {
+          f.state = "sleeping";
+          f.coverTool = null;
+          if (f.inBedQuilt) {
+            f.inBedQuilt = false;
+            f.x = f.homeX;
+            f.y = f.homeY;
+          }
+          f.cooldown = 2.5 + Math.random() * 2.5;
+        }
+      } else if (f.state === "waking") {
+        if (phaseIdx === 3 && progress > 0.9) {
+          f.state = "sleeping";
+          f.openAmount = 0;
+        } else {
+          f.openAmount += dt * 1.4;
+          if (f.openAmount >= 1) {
+            f.openAmount = 1;
+            f.state = "open";
+            f.openTimer = 0;
+            hadOpenFaceSinceLastReward = true;
+          }
+        }
+      } else if (f.state === "open") {
+        hadOpenFaceSinceLastReward = true;
+        if (phaseIdx === 3 && progress > 0.92) {
+          f.openAmount = Math.max(0, f.openAmount - dt * 1.6);
+          if (f.openAmount <= 0.05) {
+            f.state = "sleeping";
+            f.openAmount = 0;
+            f.chainTarget = null;
+          }
+        } else {
+          f.openTimer += dt;
+          // 5.5秒放置すると隣の顔へ連鎖し始める
+          if (f.openTimer > 5.5) {
+            if (!f.chainTarget || f.chainTarget.state === "open" || f.chainTarget.state === "waking" || isCoveredByFixedCurtain(f.chainTarget)) {
+              f.chainTarget = findNearestClosedNeighbor(f, list);
+              f.chainProgress = 0;
+              if (f.chainTarget) Sound.playChain();
+            }
+            if (f.chainTarget) {
+              f.chainProgress += dt * 0.45;
+              if (f.chainProgress >= 1) {
+                wakeFace(f.chainTarget);
+                f.openTimer = 1.2;
+                f.chainTarget = null;
+                f.chainProgress = 0;
+              }
+            }
+          }
+        }
+      } else {
+        f.openAmount = Math.max(0, f.openAmount - dt * 4);
+      }
+    });
+
+    // 時間帯に応じた新しい目開き（最初の夜は穏やか、夜が深まる＆顔が増えるほど活発に）
+    if (starRewardTimer <= 0 && phaseIdx !== 3) {
+      wakeCheckTimer -= dt;
+      if (wakeCheckTimer <= 0) {
+        const firstNightGentle = nightCount === 1 ? 1.35 : 1.0;
+        const intervals = [3.6, 2.5, 1.85, 5.0];
+        const maxOpens = nightCount === 1
+          ? [2, 2, 3, 1]
+          : [2, 4, Math.min(6, activeFaceLimit - 1), 1];
+
+        wakeCheckTimer = intervals[phaseIdx] * firstNightGentle * (0.85 + Math.random() * 0.3);
+
+        const openCount = list.filter(f => f.state === "open" || f.state === "waking").length;
+        if (openCount < maxOpens[phaseIdx]) {
+          const candidates = list.filter(f =>
+            f.state === "sleeping" &&
+            f.cooldown <= 0 &&
+            !isCoveredByFixedCurtain(f) &&
+            (!drag || drag.face !== f)
+          );
+          if (candidates.length > 0) {
+            // よそ見している（最後に触った場所から遠い）顔を優先して目を開ける
+            candidates.sort((a, b) => {
+              const da = Math.hypot(a.x - focusX, a.y - focusY) + Math.random() * 140;
+              const db = Math.hypot(b.x - focusX, b.y - focusY) + Math.random() * 140;
+              return db - da;
+            });
+            wakeFace(candidates[0]);
+          }
+        }
+      }
+    }
+
+    // ごほうびの星更新
+    if (starRewardTimer > 0) {
+      starRewardTimer -= dt;
+      rewardBannerAlpha = clamp(starRewardTimer * 0.8, 0, 1);
+    } else {
+      rewardBannerAlpha = Math.max(0, rewardBannerAlpha - dt * 2);
+    }
+
+    for (let i = rewardStars.length - 1; i >= 0; i--) {
+      const s = rewardStars[i];
+      s.x += s.vx * dt;
+      s.y += s.vy * dt;
+      s.rot += s.vrot * dt;
+      if (s.y > VH - 70 || starRewardTimer <= 0.6) {
+        s.alpha -= dt * 1.1;
+      }
+      if (s.alpha <= 0 || s.y > VH + 20) {
+        rewardStars.splice(i, 1);
+      }
+    }
+
+    for (let i = appearSparkles.length - 1; i >= 0; i--) {
+      const sp = appearSparkles[i];
+      sp.x += sp.vx * dt;
+      sp.y += sp.vy * dt;
+      sp.life -= dt * 1.4;
+      if (sp.life <= 0) appearSparkles.splice(i, 1);
+    }
+
+    for (let i = flyingParticles.length - 1; i >= 0; i--) {
+      const fp = flyingParticles[i];
+      fp.t += dt * 2.2;
+      if (fp.t >= 1) {
+        if (fp.onArrive) fp.onArrive();
+        flyingParticles.splice(i, 1);
+      }
+    }
+
+    moonMarks.forEach(m => { if (m.pop > 0) m.pop = Math.max(0, m.pop - dt * 2.6); });
+    usedToolMarks.forEach(m => { if (m.pop > 0) m.pop = Math.max(0, m.pop - dt * 2.6); });
+
+    dustMotes.forEach(d => {
+      d.x += (d.vx + Math.sin(worldClock * 0.7 + d.phase) * 4) * dt;
+      d.y += d.vy * dt;
+      if (d.y < 10) {
+        d.y = VH - 10;
+        d.x = Math.random() * VW;
+      }
+      if (d.x < 0) d.x = VW;
+      if (d.x > VW) d.x = 0;
+    });
+  }
+
+  function wakeFace(face) {
+    face.state = "waking";
+    face.openAmount = 0.1;
+    face.coverTool = null;
+    if (face.inBedQuilt) {
+      face.inBedQuilt = false;
+      face.x = face.homeX;
+      face.y = face.homeY;
+    }
+    Sound.playEyeOpen();
+  }
+
+  function findNearestClosedNeighbor(source, list) {
+    let best = null;
+    let bestD = 99999;
+    for (let i = 0; i < list.length; i++) {
+      const other = list[i];
+      if (other === source) continue;
+      if (other.state === "open" || other.state === "waking") continue;
+      if (isCoveredByFixedCurtain(other)) continue;
+      const d = Math.hypot(other.x - source.x, other.y - source.y);
+      if (d < bestD) {
+        bestD = d;
+        best = other;
+      }
+    }
+    return best;
+  }
+
+  // =========================================================================
+  // 描画全体
+  // =========================================================================
+  function draw() {
+    ctx.save();
+    ctx.scale(scale * dpr, scale * dpr);
+
+    const progress = clamp(cycleTime / CYCLE_SECONDS, 0, 1);
+    const pal = getInterpolatedPalette(progress);
+
+    // 1. 壁と床（上下の黒帯をなくし画面いっぱいに広がるお部屋）
+    drawRoomBase(pal);
+
+    // 2. 家具12個・飾り18個
+    drawClosetAndHeightChart();        // 家具1:クローゼット扉, 飾り15:リボン, 飾り18:身長計
+    drawWindowAndSky(pal, progress);   // 家具2:大きな窓, 飾り5:観葉植物
+    drawWallDecorations();             // 飾り6:星ガーランド, 飾り7:天井モビール, 飾り11:風景ポスター
+    drawBookshelf();                   // 家具3:3段本棚, 飾り1,2,3:本束3種, 飾り4:積み木
+    drawWallShelf();                   // 家具4:壁掛けシェルフ, 飾り17:木馬ミニチュア
+    drawChest();                       // 家具5:引き出しタンス, 飾り8:クレヨン立て
+    drawFloorLamp(pal);                // 家具6:フロアランプ
+    drawNightstand();                  // 家具7:サイドテーブル, 飾り13:マグカップ, 飾り14:きのこ常夜灯
+    drawBed();                         // 家具8:木製ベッド, 飾り12:スリッパ, 飾り16:星クッション
+    drawRug();                         // 家具9:丸いラグ, 飾り9:ミニカー
+    drawToyBox();                      // 家具10:おもちゃ箱, 飾り10:模様まり
+    drawKidsChair();                   // 家具11:子ども用木の椅子
+    drawSmallStool();                  // 家具12:小さな丸スツール
+
+    // 3. 顔のある物たち（奥レイヤー）
+    const activeFaces = getActiveFaces();
+    const backFaceIds = ["painting", "clock", "doll", "robot", "owl", "frog", "moonlamp", "bear"];
+    activeFaces.forEach(f => {
+      if (backFaceIds.indexOf(f.id) !== -1 && (!drag || drag.face !== f)) {
+        drawFaceObject(f);
+      }
+    });
+
+    // ベッドの大布団手前カバー（ぬいぐるみをドラッグ中なら置ける目印の光輪を表示）
+    drawBedQuiltFrontCover();
+
+    // 備え付けカーテン
+    drawFixedCurtains();
+
+    // 4. 顔のある物たち（手前レイヤー）
+    activeFaces.forEach(f => {
+      if (backFaceIds.indexOf(f.id) === -1 && (!drag || drag.face !== f)) {
+        drawFaceObject(f);
+      }
+    });
+
+    if (drag && drag.kind === "face") {
+      drawFaceObject(drag.face);
+    }
+
+    // 新しい夜に増えた顔のきらめき
+    drawAppearSparkles();
+
+    // 5. 連鎖の光の糸
+    drawChainLinks(activeFaces);
+
+    // 6. 窓からの斜光とほこり粒
+    drawLightBeamAndDust(pal, progress);
+
+    // 7. 時間帯の暗さオーバーレイ（顔や道具がしっかり見える程よい静かな暗さ）
+    drawAmbientLighting(pal);
+
+    // 8. 置ける顔への淡く光るターゲット輪（道具ドラッグ中は全対象、通常時も開いている顔と近い道具先が優しく光る）
+    drawTargetHalos(activeFaces);
+
+    // 9. 隠す道具6種（暗幕の上に大きく鮮明な不透明イラストで描画し、何の道具か一目でわかる！）
+    TOOLS.forEach(t => {
+      if (t.available && (!drag || drag.tool !== t)) {
+        drawToolItem(t, false);
+      }
+    });
+    if (drag && drag.kind === "tool") {
+      drawToolItem(drag.tool, true);
+    }
+
+    // 10. 全部閉じたときの静かな星のごほうび
+    drawRewardStars();
+
+    // 11. 初回非言語ガイド（文字なし：クマの目を閉じる動き＆タオルを被せる動きを交互に優しく示す）
+    if (!tutorialDone) {
+      drawNonVerbalGuide();
+    }
+
+    // 12. 画面の隅の細く明るい収集帯（左上：月の印と時間／左下：使った道具）＋飛んでいく粒
+    drawCornerBrightBars(progress);
+    drawFlyingParticles();
+
+    ctx.restore();
+  }
+
+  function drawRoomBase(pal) {
+    // 壁
+    ctx.fillStyle = rgbStr(pal.wall);
+    ctx.fillRect(0, 0, VW, 535);
+
+    // うっすら優しい縦ストライプ壁紙
+    ctx.fillStyle = "rgba(255,255,255,0.035)";
+    for (let x = 20; x < VW; x += 48) {
+      ctx.fillRect(x, 0, 18, 535);
+    }
+
+    // 巾木
+    ctx.fillStyle = "#3e313d";
+    ctx.fillRect(0, 522, VW, 15);
+
+    // 床（画面下端まで広々）
+    ctx.fillStyle = rgbStr(pal.floor);
+    ctx.fillRect(0, 537, VW, VH - 537);
+
+    ctx.strokeStyle = "rgba(0,0,0,0.16)";
+    ctx.lineWidth = 2;
+    for (let y = 572; y < VH; y += 40) {
+      ctx.beginPath();
+      ctx.moveTo(0, y);
+      ctx.lineTo(VW, y);
+      ctx.stroke();
+    }
+  }
+
+  // 家具1: クローゼット扉 + 飾り15: リボン + 飾り18: 身長計
+  function drawClosetAndHeightChart() {
+    ctx.fillStyle = "#614d4c";
+    rRect(-10, 150, 118, 376, 6);
+    ctx.fill();
+    ctx.strokeStyle = "#3e2f30";
+    ctx.lineWidth = 3;
+    ctx.stroke();
+
+    ctx.fillStyle = "#524040";
+    rRect(8, 172, 82, 155, 4);
+    ctx.fill();
+    rRect(8, 344, 82, 155, 4);
+    ctx.fill();
+
+    ctx.fillStyle = "#dec082";
+    ctx.beginPath();
+    ctx.arc(82, 336, 6, 0, Math.PI * 2);
+    ctx.fill();
+
+    const sway = Math.sin(worldClock * 1.6) * 2;
+    ctx.fillStyle = "#de818f";
+    ctx.beginPath();
+    ctx.moveTo(82, 339);
+    ctx.lineTo(70, 333 + sway * 0.3);
+    ctx.lineTo(72, 346 + sway * 0.3);
+    ctx.closePath();
+    ctx.fill();
+    ctx.beginPath();
+    ctx.moveTo(82, 339);
+    ctx.lineTo(94, 333 - sway * 0.3);
+    ctx.lineTo(92, 346 - sway * 0.3);
+    ctx.closePath();
+    ctx.fill();
+
+    // 飾り18: 身長計
+    ctx.fillStyle = "#cfb186";
+    rRect(114, 225, 18, 265, 4);
+    ctx.fill();
+    ctx.strokeStyle = "#7a5e42";
+    ctx.lineWidth = 1.5;
+    for (let y = 240; y <= 476; y += 14) {
+      const len = (y % 28 === 0) ? 11 : 6;
+      ctx.beginPath();
+      ctx.moveTo(114, y);
+      ctx.lineTo(114 + len, y);
+      ctx.stroke();
+    }
+  }
+
+  // 家具2: 大きな窓 + 飾り5: 観葉植物
+  function drawWindowAndSky(pal, progress) {
+    const wx = 458, wy = 134, ww = 232, wh = 224;
+
+    const grad = ctx.createLinearGradient(wx, wy, wx, wy + wh);
+    grad.addColorStop(0, rgbStr(pal.skyTop));
+    grad.addColorStop(1, rgbStr(pal.skyBot));
+    ctx.fillStyle = grad;
+    ctx.fillRect(wx, wy, ww, wh);
+
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(wx, wy, ww, wh);
+    ctx.clip();
+
+    const starAlpha = progress >= 0.2 && progress <= 0.86 ? 0.85 : 0.15;
+    ctx.fillStyle = "rgba(255,250,220," + starAlpha + ")";
+    const starCoords = [[485,168],[522,198],[612,162],[652,196],[568,156],[498,245],[634,238]];
+    starCoords.forEach((sc, idx) => {
+      const tw = 1.3 + Math.sin(worldClock * 2.3 + idx) * 0.6;
+      ctx.beginPath();
+      ctx.arc(sc[0], sc[1], tw, 0, Math.PI * 2);
+      ctx.fill();
+    });
+
+    if (progress < 0.24) {
+      const sy = lerp(245, 330, progress / 0.24);
+      ctx.fillStyle = "rgba(255, 180, 114, 0.88)";
+      ctx.beginPath();
+      ctx.arc(wx + 152, sy, 27, 0, Math.PI * 2);
+      ctx.fill();
+    } else if (progress < 0.86) {
+      const tMoon = (progress - 0.24) / 0.62;
+      const mx = lerp(wx + 65, wx + 170, tMoon);
+      const my = 196 - Math.sin(tMoon * Math.PI) * 28;
+      ctx.fillStyle = "#fff5c4";
+      ctx.beginPath();
+      ctx.arc(mx, my, 22, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = rgbStr(pal.skyTop);
+      ctx.beginPath();
+      ctx.arc(mx + 8, my - 5, 19, 0, Math.PI * 2);
+      ctx.fill();
+    } else {
+      const tSun = (progress - 0.86) / 0.14;
+      const sy = lerp(338, 265, tSun);
+      ctx.fillStyle = "rgba(255, 228, 178, 0.92)";
+      ctx.beginPath();
+      ctx.arc(wx + 116, sy, 28, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    const cloudX = wx + ((worldClock * 7.5) % (ww + 90)) - 45;
+    ctx.fillStyle = "rgba(255,255,255,0.16)";
+    ctx.beginPath();
+    ctx.arc(cloudX, wy + 135, 18, 0, Math.PI * 2);
+    ctx.arc(cloudX + 18, wy + 132, 22, 0, Math.PI * 2);
+    ctx.arc(cloudX + 36, wy + 136, 16, 0, Math.PI * 2);
+    ctx.fill();
+
+    // 風で揺れる左レースカーテン
+    const breeze = Math.sin(worldClock * 1.4) * 9;
+    ctx.fillStyle = "rgba(242, 246, 255, 0.26)";
+    ctx.beginPath();
+    ctx.moveTo(wx, wy);
+    ctx.lineTo(wx + 48, wy);
+    ctx.quadraticCurveTo(wx + 40 + breeze, wy + wh * 0.55, wx + 22 + breeze * 1.2, wy + wh);
+    ctx.lineTo(wx, wy + wh);
+    ctx.closePath();
+    ctx.fill();
+
+    ctx.restore();
+
+    ctx.strokeStyle = "#735e5c";
+    ctx.lineWidth = 7;
+    ctx.strokeRect(wx, wy, ww, wh);
+    ctx.lineWidth = 5;
+    ctx.beginPath();
+    ctx.moveTo(wx + ww * 0.5, wy);
+    ctx.lineTo(wx + ww * 0.5, wy + wh);
+    ctx.moveTo(wx, wy + wh * 0.52);
+    ctx.lineTo(wx + ww, wy + wh * 0.52);
+    ctx.stroke();
+
+    ctx.fillStyle = "#856e6a";
+    rRect(wx - 14, wy + wh - 2, ww + 28, 15, 4);
+    ctx.fill();
+
+    // 飾り5: 観葉植物
+    const px = wx + 72, py = wy + wh - 2;
+    ctx.fillStyle = "#bf7056";
+    ctx.beginPath();
+    ctx.moveTo(px - 12, py - 20);
+    ctx.lineTo(px + 12, py - 20);
+    ctx.lineTo(px + 9, py);
+    ctx.lineTo(px - 9, py);
+    ctx.closePath();
+    ctx.fill();
+
+    const leafSway = Math.sin(worldClock * 1.8) * 2.2;
+    ctx.fillStyle = "#649674";
+    ctx.beginPath();
+    ctx.ellipse(px - 8 + leafSway, py - 28, 9, 5, -0.5, 0, Math.PI * 2);
+    ctx.ellipse(px + 8 + leafSway, py - 29, 9, 5, 0.5, 0, Math.PI * 2);
+    ctx.ellipse(px + leafSway, py - 35, 6, 10, 0, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  // 飾り6: 星ガーランド + 飾り7: 天井モビール + 飾り11: 山の風景ポスター
+  function drawWallDecorations() {
+    const swing = Math.sin(worldClock * 1.3) * 3;
+    ctx.strokeStyle = "rgba(235,216,175,0.55)";
+    ctx.lineWidth = 1.6;
+    ctx.beginPath();
+    ctx.moveTo(435, 86);
+    ctx.quadraticCurveTo(574, 118 + swing, 712, 86);
+    ctx.stroke();
+
+    for (let i = 0; i < 7; i++) {
+      const t = (i + 0.5) / 7;
+      const sx = lerp(435, 712, t);
+      const sy = (1 - t) * (1 - t) * 86 + 2 * (1 - t) * t * (118 + swing) + t * t * 86 + 7;
+      drawSmallStar(sx, sy, 6.5, "#edd487");
+    }
+
+    // 飾り7: 天井モビール
+    const mobX = 958;
+    const mobSwing = Math.sin(worldClock * 1.1) * 6;
+    ctx.strokeStyle = "rgba(225,225,240,0.5)";
+    ctx.lineWidth = 1.6;
+    ctx.beginPath();
+    ctx.moveTo(mobX, 0);
+    ctx.lineTo(mobX + mobSwing * 0.4, 82);
+    ctx.moveTo(mobX - 44 + mobSwing, 94);
+    ctx.lineTo(mobX + 44 + mobSwing, 88);
+    ctx.stroke();
+
+    ctx.fillStyle = "#cfdbee";
+    ctx.beginPath();
+    ctx.arc(mobX + mobSwing * 0.5 - 6, 83, 10, 0, Math.PI * 2);
+    ctx.arc(mobX + mobSwing * 0.5 + 5, 81, 12, 0, Math.PI * 2);
+    ctx.arc(mobX + mobSwing * 0.5 + 14, 84, 9, 0, Math.PI * 2);
+    ctx.fill();
+    drawSmallStar(mobX - 42 + mobSwing, 114, 7.5, "#f0d789");
+    drawSmallStar(mobX + 42 + mobSwing, 110, 7.5, "#acd0f5");
+
+    // 飾り11: 山の風景ポスター
+    const px = 346, py = 334, pw = 60, ph = 74;
+    ctx.fillStyle = "#e3dbcc";
+    rRect(px, py, pw, ph, 4);
+    ctx.fill();
+    ctx.fillStyle = "#5a6d8c";
+    ctx.fillRect(px + 5, py + 5, pw - 10, ph - 16);
+    ctx.fillStyle = "#3c4e66";
+    ctx.beginPath();
+    ctx.moveTo(px + 5, py + ph - 11);
+    ctx.lineTo(px + 26, py + 28);
+    ctx.lineTo(px + 46, py + ph - 11);
+    ctx.closePath();
+    ctx.fill();
+  }
+
+  function drawSmallStar(cx, cy, r, color) {
+    ctx.fillStyle = color;
+    ctx.beginPath();
+    for (let i = 0; i < 10; i++) {
+      const rad = i % 2 === 0 ? r : r * 0.45;
+      const a = (i * Math.PI) / 5 - Math.PI * 0.5;
+      const x = cx + Math.cos(a) * rad;
+      const y = cy + Math.sin(a) * rad;
+      if (i === 0) ctx.moveTo(x, y);
+      else ctx.lineTo(x, y);
+    }
+    ctx.closePath();
+    ctx.fill();
+  }
+
+  // 家具3: 3段本棚 + 飾り1,2,3: 本束 + 飾り4: 積み木
+  function drawBookshelf() {
+    const sx = 148, sy = 172, sw = 162, sh = 354;
+    ctx.fillStyle = "#664d47";
+    rRect(sx, sy, sw, sh, 6);
+    ctx.fill();
+
+    ctx.fillStyle = "#473532";
+    ctx.fillRect(sx + 10, sy + 12, sw - 20, 102);
+    ctx.fillRect(sx + 10, sy + 124, sw - 20, 106);
+    ctx.fillRect(sx + 10, sy + 240, sw - 20, 102);
+
+    ctx.fillStyle = "#ba5e5e";
+    ctx.fillRect(sx + 108, sy + 56, 12, 58);
+    ctx.fillStyle = "#cf7e67";
+    ctx.fillRect(sx + 121, sy + 62, 11, 52);
+    ctx.fillStyle = "#94494f";
+    ctx.fillRect(sx + 133, sy + 52, 13, 62);
+
+    ctx.fillStyle = "#567ba3";
+    ctx.fillRect(sx + 112, sy + 168, 13, 62);
+    ctx.fillStyle = "#7095bd";
+    ctx.fillRect(sx + 126, sy + 174, 12, 56);
+
+    ctx.fillStyle = "#5a8769";
+    ctx.fillRect(sx + 18, sy + 280, 14, 62);
+    ctx.fillStyle = "#7ba377";
+    ctx.fillRect(sx + 33, sy + 286, 12, 56);
+    ctx.fillStyle = "#4a7058";
+    ctx.fillRect(sx + 46, sy + 274, 14, 68);
+
+    ctx.fillStyle = "#d4ad5f";
+    ctx.fillRect(sx + 98, sy + 316, 23, 26);
+    ctx.fillStyle = "#6b8eb3";
+    ctx.fillRect(sx + 123, sy + 320, 21, 22);
+    ctx.fillStyle = "#c46863";
+    ctx.beginPath();
+    ctx.moveTo(sx + 97, sy + 316);
+    ctx.lineTo(sx + 110, sy + 295);
+    ctx.lineTo(sx + 123, sy + 316);
+    ctx.closePath();
+    ctx.fill();
+  }
+
+  // 家具4: 壁掛けシェルフ + 飾り17: 木馬ミニチュア
+  function drawWallShelf() {
+    ctx.fillStyle = "#73584f";
+    rRect(882, 254, 174, 13, 4);
+    ctx.fill();
+    ctx.fillStyle = "#543f38";
+    ctx.fillRect(904, 267, 10, 14);
+    ctx.fillRect(1026, 267, 10, 14);
+
+    const hx = 914, hy = 254;
+    ctx.strokeStyle = "#dec7a0";
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    ctx.arc(hx, hy - 14, 16, 0.25 * Math.PI, 0.75 * Math.PI);
+    ctx.stroke();
+    ctx.fillStyle = "#cfa076";
+    ctx.beginPath();
+    ctx.ellipse(hx, hy - 13, 10, 6, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.beginPath();
+    ctx.ellipse(hx - 8, hy - 21, 5, 7, -0.4, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  // 家具5: チェスト + 飾り8: クレヨン立て
+  function drawChest() {
+    const cx = 456, cy = 454, cw = 198, ch = 102;
+    ctx.fillStyle = "#705650";
+    rRect(cx, cy, cw, ch, 6);
+    ctx.fill();
+    ctx.fillStyle = "#5c4540";
+    rRect(cx + 12, cy + 13, cw - 24, 35, 4);
+    ctx.fill();
+    rRect(cx + 12, cy + 55, cw - 24, 35, 4);
+    ctx.fill();
+    ctx.fillStyle = "#d1b580";
+    ctx.beginPath();
+    ctx.arc(cx + 56, cy + 30, 4.5, 0, Math.PI * 2);
+    ctx.arc(cx + cw - 56, cy + 30, 4.5, 0, Math.PI * 2);
+    ctx.arc(cx + 56, cy + 72, 4.5, 0, Math.PI * 2);
+    ctx.arc(cx + cw - 56, cy + 72, 4.5, 0, Math.PI * 2);
+    ctx.fill();
+
+    const kx = cx + cw - 30, ky = cy;
+    ctx.fillStyle = "#c47964";
+    ctx.fillRect(kx - 4, ky - 26, 4, 14);
+    ctx.fillStyle = "#6a9ebd";
+    ctx.fillRect(kx + 1, ky - 29, 4, 17);
+    ctx.fillStyle = "#dec366";
+    ctx.fillRect(kx + 6, ky - 25, 4, 13);
+    ctx.fillStyle = "#8fa193";
+    rRect(kx - 7, ky - 18, 20, 18, 3);
+    ctx.fill();
+  }
+
+  // 家具6: スタンドフロアランプ
+  function drawFloorLamp(pal) {
+    const lx = 708, ly = 548;
+    ctx.fillStyle = "#5e4e4b";
+    ctx.beginPath();
+    ctx.ellipse(lx, ly, 23, 7, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.strokeStyle = "#73605c";
+    ctx.lineWidth = 5;
+    ctx.beginPath();
+    ctx.moveTo(lx, ly);
+    ctx.lineTo(lx, 322);
+    ctx.stroke();
+
+    const glowR = 62 + Math.sin(worldClock * 2.7) * 4;
+    const g = ctx.createRadialGradient(lx, 312, 6, lx, 312, glowR);
+    g.addColorStop(0, "rgba(255, 226, 160, " + (0.20 + pal.ambientDark * 0.25) + ")");
+    g.addColorStop(1, "rgba(255, 226, 160, 0)");
+    ctx.fillStyle = g;
+    ctx.beginPath();
+    ctx.arc(lx, 312, glowR, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.fillStyle = "#e3cd9f";
+    ctx.beginPath();
+    ctx.moveTo(lx - 19, 286);
+    ctx.lineTo(lx + 19, 286);
+    ctx.lineTo(lx + 29, 328);
+    ctx.lineTo(lx - 29, 328);
+    ctx.closePath();
+    ctx.fill();
+  }
+
+  // 家具7: ナイトスタンド + 飾り13: マグカップ + 飾り14: きのこ常夜灯
+  function drawNightstand() {
+    const nx = 732, ny = 478, nw = 76, nh = 86;
+    ctx.fillStyle = "#6b524d";
+    rRect(nx, ny, nw, nh, 5);
+    ctx.fill();
+    ctx.fillStyle = "#57413c";
+    rRect(nx + 9, ny + 12, nw - 18, 29, 3);
+    ctx.fill();
+    ctx.fillStyle = "#d1b580";
+    ctx.beginPath();
+    ctx.arc(nx + nw * 0.5, ny + 26, 4, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.fillStyle = "#9fb8cf";
+    rRect(nx + 14, ny - 16, 16, 16, 3);
+    ctx.fill();
+    ctx.strokeStyle = "#9fb8cf";
+    ctx.lineWidth = 2.5;
+    ctx.beginPath();
+    ctx.arc(nx + 30, ny - 8, 4.5, -Math.PI * 0.5, Math.PI * 0.5);
+    ctx.stroke();
+
+    const mx = nx + 55, my = ny;
+    const g = ctx.createRadialGradient(mx, my - 16, 3, mx, my - 16, 42);
+    g.addColorStop(0, "rgba(255, 214, 145, 0.38)");
+    g.addColorStop(1, "rgba(255, 214, 145, 0)");
+    ctx.fillStyle = g;
+    ctx.beginPath();
+    ctx.arc(mx, my - 16, 42, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.fillStyle = "#f2e7d1";
+    rRect(mx - 5, my - 14, 10, 14, 3);
+    ctx.fill();
+    ctx.fillStyle = "#de8676";
+    ctx.beginPath();
+    ctx.arc(mx, my - 13, 13, Math.PI, 0);
+    ctx.closePath();
+    ctx.fill();
+  }
+
+  // 家具8: 木製ベッド + 飾り12: スリッパ + 飾り16: 星クッション
+  function drawBed() {
+    const bx = 808, by = 406, bw = 356, bh = 185;
+
+    ctx.fillStyle = "#6e534d";
+    rRect(bx + bw - 28, by - 48, 28, bh + 42, 8);
+    ctx.fill();
+    rRect(bx, by + 22, 20, bh - 26, 6);
+    ctx.fill();
+
+    ctx.fillStyle = "#dcd8e3";
+    rRect(bx + 14, by + 35, bw - 34, 98, 12);
+    ctx.fill();
+
+    ctx.fillStyle = "#f0edf5";
+    rRect(bx + bw - 124, by + 16, 88, 44, 14);
+    ctx.fill();
+
+    drawSmallStar(bx + bw - 48, by + 34, 21, "#e3c57b");
+
+    ctx.fillStyle = "#614742";
+    rRect(bx + 8, by + 126, bw - 18, 28, 4);
+    ctx.fill();
+
+    ctx.fillStyle = "#91aac9";
+    ctx.beginPath();
+    ctx.ellipse(908, 604, 17, 8.5, -0.1, 0, Math.PI * 2);
+    ctx.ellipse(944, 607, 17, 8.5, 0.1, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = "#6c86a6";
+    ctx.beginPath();
+    ctx.ellipse(912, 603, 9.5, 6, -0.1, 0, Math.PI * 2);
+    ctx.ellipse(948, 606, 9.5, 6, 0.1, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  function drawBedQuiltFrontCover() {
+    const qx = 822, qy = 468, qw = 302, qh = 80;
+
+    // ぬいぐるみをドラッグして運んでいるときは、ベッドの布団にも潜らせられる淡い光輪を表示
+    if (drag && drag.kind === "face" && drag.face.movable) {
+      const pulse = 0.35 + Math.sin(worldClock * 6) * 0.18;
+      ctx.save();
+      ctx.strokeStyle = "rgba(255, 240, 170, " + pulse + ")";
+      ctx.lineWidth = 4;
+      ctx.setLineDash([10, 7]);
+      rRect(qx - 6, qy - 10, qw + 12, qh + 16, 20);
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    ctx.fillStyle = "#5d7199";
+    rRect(qx, qy, qw, qh, 16);
+    ctx.fill();
+    ctx.fillStyle = "#879bc2";
+    rRect(qx + qw - 44, qy, 44, qh, 12);
+    ctx.fill();
+    ctx.fillStyle = "rgba(255, 242, 195, 0.38)";
+    for (let i = 0; i < 5; i++) {
+      ctx.beginPath();
+      ctx.arc(qx + 34 + i * 50, qy + 38 + (i % 2) * 13, 4.5, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  }
+
+  // 家具9: 丸いラグ + 飾り9: ミニカー
+  function drawRug() {
+    ctx.fillStyle = "#575d80";
+    ctx.beginPath();
+    ctx.ellipse(556, 650, 190, 66, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.strokeStyle = "#7c83ab";
+    ctx.lineWidth = 4;
+    ctx.beginPath();
+    ctx.ellipse(556, 650, 166, 54, 0, 0, Math.PI * 2);
+    ctx.stroke();
+
+    const cx = 688, cy = 690;
+    ctx.fillStyle = "#c4625e";
+    rRect(cx - 17, cy - 10, 34, 11, 4);
+    ctx.fill();
+    rRect(cx - 10, cy - 18, 20, 10, 4);
+    ctx.fill();
+    ctx.fillStyle = "#2c2f3b";
+    ctx.beginPath();
+    ctx.arc(cx - 9, cy + 1, 4.8, 0, Math.PI * 2);
+    ctx.arc(cx + 9, cy + 1, 4.8, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  // 家具10: おもちゃ箱 + 飾り10: 模様まり
+  function drawToyBox() {
+    const tx = 244, ty = 582, tw = 110, th = 76;
+    ctx.fillStyle = "#785c51";
+    rRect(tx, ty, tw, th, 6);
+    ctx.fill();
+    ctx.fillStyle = "#61473e";
+    rRect(tx - 4, ty - 6, tw + 8, 14, 4);
+    ctx.fill();
+    drawSmallStar(tx + tw * 0.5, ty + th * 0.52, 13, "#ba9a6d");
+
+    const bx = 218, by = 650;
+    ctx.fillStyle = "#cf9067";
+    ctx.beginPath();
+    ctx.arc(bx, by, 16, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.strokeStyle = "#edd69d";
+    ctx.lineWidth = 2.5;
+    ctx.beginPath();
+    ctx.arc(bx, by, 15, -0.6, 0.9);
+    ctx.stroke();
+  }
+
+  // 家具11: 子ども用木の椅子
+  function drawKidsChair() {
+    const cx = 96, cy = 566;
+    ctx.fillStyle = "#73574c";
+    rRect(cx, cy - 72, 84, 74, 8);
+    ctx.fill();
+    ctx.fillStyle = "#523c33";
+    rRect(cx + 15, cy - 55, 54, 38, 5);
+    ctx.fill();
+    ctx.fillStyle = "#826357";
+    rRect(cx - 4, cy, 98, 17, 5);
+    ctx.fill();
+    ctx.fillStyle = "#61473e";
+    ctx.fillRect(cx + 5, cy + 17, 12, 60);
+    ctx.fillRect(cx + 74, cy + 17, 12, 60);
+  }
+
+  // 家具12: 小さな丸スツール
+  function drawSmallStool() {
+    const sx = 1052, sy = 674;
+    ctx.fillStyle = "#5e473f";
+    ctx.fillRect(sx - 24, sy, 10, 46);
+    ctx.fillRect(sx + 14, sy, 10, 46);
+    ctx.fillRect(sx - 4, sy + 2, 8, 40);
+    ctx.fillStyle = "#826558";
+    ctx.beginPath();
+    ctx.ellipse(sx, sy, 38, 13, 0, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  function drawFixedCurtains() {
+    FIXED_CURTAINS.forEach(fc => {
+      ctx.strokeStyle = "#948074";
+      ctx.lineWidth = 4;
+      ctx.beginPath();
+      ctx.moveTo(fc.x - 6, fc.y);
+      ctx.lineTo(fc.x + fc.w + 6, fc.y);
+      ctx.stroke();
+
+      const curW = Math.max(22, fc.w * fc.closed);
+      ctx.fillStyle = "#3f4c73";
+      rRect(fc.x, fc.y + 2, curW, fc.h, 4);
+      ctx.fill();
+
+      ctx.strokeStyle = "rgba(20,25,45,0.45)";
+      ctx.lineWidth = 2;
+      const folds = 4;
+      for (let i = 1; i < folds; i++) {
+        const fx = fc.x + (curW / folds) * i;
+        ctx.beginPath();
+        ctx.moveTo(fx, fc.y + 4);
+        ctx.lineTo(fx, fc.y + fc.h - 4);
+        ctx.stroke();
+      }
+
+      ctx.fillStyle = "#e0c792";
+      ctx.beginPath();
+      ctx.arc(fc.x + curW - 4, fc.y + fc.h * 0.5, 7, 0, Math.PI * 2);
+      ctx.fill();
+    });
+  }
+
+  // =========================================================================
+  // 顔のある物 12種（一回り大きく・開いた目も大きくはっきり！）
+  // =========================================================================
+  const FACE_SCALE = 1.32; // 初版より一回り大きく見やすいスケール
+
+  function drawFaceObject(f) {
+    ctx.save();
+    const breath = (f.kind === "painting" || f.kind === "clock")
+      ? 0
+      : Math.sin(worldClock * 2.1 + f.breathPhase) * 2.2;
+
+    ctx.translate(f.x, f.y + breath);
+
+    // 影（部屋の中で存在感がはっきり立つように）
+    if (f.kind !== "painting" && f.kind !== "clock") {
+      ctx.fillStyle = "rgba(10, 12, 24, 0.28)";
+      ctx.beginPath();
+      ctx.ellipse(0, f.r * 0.68, f.r * 0.65, 9, 0, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    const turnCos = Math.cos(f.turnAnim * Math.PI);
+    const isBack = f.turnAnim > 0.5;
+    const appear = f.appearScale !== undefined ? f.appearScale : 1;
+    const scaleX = Math.max(0.18, Math.abs(turnCos)) * FACE_SCALE * appear;
+    const scaleY = FACE_SCALE * appear;
+    ctx.scale(scaleX, scaleY);
+
+    const lookAngle = Math.atan2(focusY - f.y, focusX - f.x);
+    const pupilDX = Math.cos(lookAngle) * 2.8;
+    const pupilDY = Math.sin(lookAngle) * 2.1;
+
+    switch (f.kind) {
+      case "bear":       drawBear(f, isBack, pupilDX, pupilDY); break;
+      case "rabbit":     drawRabbit(f, isBack, pupilDX, pupilDY); break;
+      case "painting":   drawPainting(f, isBack, pupilDX, pupilDY); break;
+      case "doll":       drawDoll(f, isBack, pupilDX, pupilDY); break;
+      case "clock":      drawWallClock(f, isBack, pupilDX, pupilDY); break;
+      case "robot":      drawRobot(f, isBack, pupilDX, pupilDY); break;
+      case "cat":        drawCatCushion(f, isBack, pupilDX, pupilDY); break;
+      case "owl":        drawOwl(f, isBack, pupilDX, pupilDY); break;
+      case "matryoshka": drawMatryoshka(f, isBack, pupilDX, pupilDY); break;
+      case "frog":       drawFrog(f, isBack, pupilDX, pupilDY); break;
+      case "moonlamp":   drawMoonLamp(f, isBack, pupilDX, pupilDY); break;
+      case "dog":        drawDog(f, isBack, pupilDX, pupilDY); break;
+    }
+
+    ctx.restore();
+
+    // 道具が被せられている場合はその上から大きくはっきりした被せ物を描画
+    if (f.state === "covered" && f.coverTool && !f.inBedQuilt) {
+      ctx.save();
+      ctx.translate(f.x, f.y + breath);
+      drawAppliedCover(f.coverTool, f.r);
+      ctx.restore();
+    }
+  }
+
+  // 大きくはっきり見開く「目」の描画（遠くからでも開いたことが一目で伝わるコントラスト）
+  function drawEyesPair(lx, rx, y, eyeR, openAmt, pdx, pdy) {
+    // 初版よりも目をさらに約1.28倍大きくし、白い強膜と黒目のコントラストをくっきりさせる
+    const bigR = eyeR * 1.28;
+    [lx, rx].forEach(ex => {
+      if (openAmt <= 0.12) {
+        // すやすや閉じた目
+        ctx.strokeStyle = "#221b24";
+        ctx.lineWidth = 2.8;
+        ctx.lineCap = "round";
+        ctx.beginPath();
+        ctx.arc(ex, y - 1, bigR * 0.82, 0.15 * Math.PI, 0.85 * Math.PI);
+        ctx.stroke();
+      } else {
+        ctx.save();
+        // 暗い時間帯でも開いた目が遠くからすぐ分かる微かな白い光彩
+        ctx.fillStyle = "rgba(255, 252, 230, " + (0.22 * openAmt) + ")";
+        ctx.beginPath();
+        ctx.arc(ex, y, bigR * 1.26, 0, Math.PI * 2);
+        ctx.fill();
+
+        // カッと開いた真っ白な大きな丸目
+        ctx.beginPath();
+        ctx.ellipse(ex, y, bigR, Math.max(2.0, bigR * openAmt * 1.12), 0, 0, Math.PI * 2);
+        ctx.fillStyle = "#ffffff";
+        ctx.fill();
+        ctx.lineWidth = 2.5;
+        ctx.strokeStyle = "#18141f";
+        ctx.stroke();
+        ctx.clip();
+
+        // 琥珀色の虹彩リング＋くっきりした黒目で視線がしっかり伝わる
+        ctx.fillStyle = "#45374d";
+        ctx.beginPath();
+        ctx.arc(ex + pdx, y + pdy, bigR * 0.54, 0, Math.PI * 2);
+        ctx.fill();
+
+        ctx.fillStyle = "#0e0d17";
+        ctx.beginPath();
+        ctx.arc(ex + pdx, y + pdy, bigR * 0.38, 0, Math.PI * 2);
+        ctx.fill();
+
+        // くっきりしたハイライト
+        ctx.fillStyle = "#ffffff";
+        ctx.beginPath();
+        ctx.arc(ex + pdx - bigR * 0.18, y + pdy - bigR * 0.2, bigR * 0.16, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.restore();
+      }
+    });
+  }
+
+  function drawBear(f, isBack, pdx, pdy) {
+    ctx.fillStyle = "#96694b";
+    ctx.beginPath();
+    ctx.arc(-22, -26, 12, 0, Math.PI * 2);
+    ctx.arc(22, -26, 12, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.beginPath();
+    ctx.ellipse(0, 22, 24, 22, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.beginPath();
+    ctx.arc(0, -6, 27, 0, Math.PI * 2);
+    ctx.fill();
+
+    if (isBack) {
+      ctx.fillStyle = "#bd916f";
+      ctx.beginPath();
+      ctx.arc(0, 32, 7.5, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = "rgba(50,30,20,0.4)";
+      ctx.lineWidth = 1.6;
+      ctx.setLineDash([3, 3]);
+      ctx.beginPath();
+      ctx.moveTo(0, -24);
+      ctx.lineTo(0, 20);
+      ctx.stroke();
+      ctx.setLineDash([]);
+    } else {
+      ctx.fillStyle = "#c9a98a";
+      ctx.beginPath();
+      ctx.ellipse(0, 4, 11, 7.5, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = "#3b2820";
+      ctx.beginPath();
+      ctx.arc(0, 1, 3.5, 0, Math.PI * 2);
+      ctx.fill();
+      drawEyesPair(-11.5, 11.5, -10, 7.0, f.openAmount, pdx, pdy);
+    }
+  }
+
+  function drawRabbit(f, isBack, pdx, pdy) {
+    const earSway = Math.sin(worldClock * 1.7 + f.breathPhase) * 0.05;
+    ctx.fillStyle = "#e0d6e0";
+    ctx.save();
+    ctx.rotate(earSway);
+    ctx.beginPath();
+    ctx.ellipse(-11, -36, 7.5, 20, -0.12, 0, Math.PI * 2);
+    ctx.ellipse(11, -36, 7.5, 20, 0.12, 0, Math.PI * 2);
+    ctx.fill();
+    if (!isBack) {
+      ctx.fillStyle = "#d6aeb9";
+      ctx.beginPath();
+      ctx.ellipse(-11, -36, 3.8, 13, -0.12, 0, Math.PI * 2);
+      ctx.ellipse(11, -36, 3.8, 13, 0.12, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.restore();
+
+    ctx.fillStyle = "#e0d6e0";
+    ctx.beginPath();
+    ctx.ellipse(0, 20, 21, 19, 0, 0, Math.PI * 2);
+    ctx.arc(0, -4, 24, 0, Math.PI * 2);
+    ctx.fill();
+
+    if (isBack) {
+      ctx.fillStyle = "#f7f2f7";
+      ctx.beginPath();
+      ctx.arc(0, 29, 8.5, 0, Math.PI * 2);
+      ctx.fill();
+    } else {
+      ctx.fillStyle = "#c78d9d";
+      ctx.beginPath();
+      ctx.arc(0, 4, 3.2, 0, Math.PI * 2);
+      ctx.fill();
+      drawEyesPair(-10.5, 10.5, -7, 6.8, f.openAmount, pdx, pdy);
+    }
+  }
+
+  function drawPainting(f, isBack, pdx, pdy) {
+    ctx.strokeStyle = "#5e4c46";
+    ctx.lineWidth = 2.2;
+    ctx.beginPath();
+    ctx.moveTo(-24, -40);
+    ctx.lineTo(0, -54);
+    ctx.lineTo(24, -40);
+    ctx.stroke();
+
+    ctx.fillStyle = "#8f6e4f";
+    rRect(-38, -44, 76, 88, 5);
+    ctx.fill();
+    ctx.strokeStyle = "#59422c";
+    ctx.lineWidth = 2;
+    ctx.stroke();
+
+    if (isBack) {
+      ctx.fillStyle = "#634c38";
+      ctx.fillRect(-30, -36, 60, 72);
+      ctx.strokeStyle = "#3d2e21";
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.moveTo(-29, -12);
+      ctx.lineTo(29, -12);
+      ctx.stroke();
+    } else {
+      ctx.fillStyle = "#43516b";
+      ctx.fillRect(-30, -36, 60, 72);
+      ctx.fillStyle = "#855566";
+      ctx.beginPath();
+      ctx.arc(0, 36, 24, Math.PI, 0);
+      ctx.fill();
+      ctx.fillStyle = "#26222e";
+      ctx.beginPath();
+      ctx.arc(0, -4, 22, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = "#e8dacb";
+      ctx.beginPath();
+      ctx.arc(0, -1, 17.5, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = "#26222e";
+      ctx.beginPath();
+      ctx.arc(0, -7, 18, Math.PI, 0);
+      ctx.fill();
+
+      drawEyesPair(-7.8, 7.8, 0, 5.6, f.openAmount, pdx * 0.85, pdy * 0.85);
+    }
+  }
+
+  function drawDoll(f, isBack, pdx, pdy) {
+    ctx.fillStyle = "#a8525e";
+    ctx.beginPath();
+    ctx.moveTo(-19, 28);
+    ctx.lineTo(19, 28);
+    ctx.lineTo(11, 2);
+    ctx.lineTo(-11, 2);
+    ctx.closePath();
+    ctx.fill();
+
+    ctx.fillStyle = "#634235";
+    ctx.beginPath();
+    ctx.arc(-18, -4, 7.5, 0, Math.PI * 2);
+    ctx.arc(18, -4, 7.5, 0, Math.PI * 2);
+    ctx.fill();
+
+    if (isBack) {
+      ctx.fillStyle = "#634235";
+      ctx.beginPath();
+      ctx.arc(0, -9, 18, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = "#ebe4e8";
+      ctx.beginPath();
+      ctx.arc(-5, 14, 4.5, 0, Math.PI * 2);
+      ctx.arc(5, 14, 4.5, 0, Math.PI * 2);
+      ctx.fill();
+    } else {
+      ctx.fillStyle = "#edd9ca";
+      ctx.beginPath();
+      ctx.arc(0, -8, 17.5, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = "#634235";
+      ctx.beginPath();
+      ctx.arc(0, -13, 18, Math.PI * 1.05, -0.05 * Math.PI);
+      ctx.fill();
+      drawEyesPair(-7.5, 7.5, -7, 5.5, f.openAmount, pdx * 0.85, pdy * 0.85);
+    }
+  }
+
+  function drawWallClock(f, isBack, pdx, pdy) {
+    const pendAngle = Math.sin(worldClock * 2.2) * 0.34;
+    ctx.save();
+    ctx.translate(0, 26);
+    ctx.rotate(pendAngle);
+    ctx.strokeStyle = "#947a5c";
+    ctx.lineWidth = 3.2;
+    ctx.beginPath();
+    ctx.moveTo(0, 0);
+    ctx.lineTo(0, 38);
+    ctx.stroke();
+    ctx.fillStyle = "#dbb36e";
+    ctx.beginPath();
+    ctx.arc(0, 40, 9.5, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+
+    ctx.fillStyle = "#755648";
+    ctx.beginPath();
+    ctx.arc(0, 0, 35, 0, Math.PI * 2);
+    ctx.fill();
+
+    if (isBack) {
+      ctx.fillStyle = "#5c4238";
+      ctx.beginPath();
+      ctx.arc(0, 0, 28, 0, Math.PI * 2);
+      ctx.fill();
+      drawSmallStar(0, 0, 10, "#bd9b68");
+    } else {
+      ctx.fillStyle = "#ede4d3";
+      ctx.beginPath();
+      ctx.arc(0, 0, 28, 0, Math.PI * 2);
+      ctx.fill();
+
+      drawEyesPair(-10.5, 10.5, -5, 6.4, f.openAmount, pdx, pdy);
+
+      const minA = worldClock * 0.08;
+      const hrA = worldClock * 0.015 + 2.1;
+      ctx.strokeStyle = "#3b322e";
+      ctx.lineWidth = 2.4;
+      ctx.beginPath();
+      ctx.moveTo(0, 9);
+      ctx.lineTo(Math.cos(minA) * 14, 9 + Math.sin(minA) * 10);
+      ctx.moveTo(0, 9);
+      ctx.lineTo(Math.cos(hrA) * 10, 9 + Math.sin(hrA) * 8);
+      ctx.stroke();
+    }
+  }
+
+  function drawRobot(f, isBack, pdx, pdy) {
+    ctx.strokeStyle = "#92a2b8";
+    ctx.lineWidth = 2.5;
+    ctx.beginPath();
+    ctx.moveTo(0, -22);
+    ctx.lineTo(0, -32);
+    ctx.stroke();
+    ctx.fillStyle = "#cf6d67";
+    ctx.beginPath();
+    ctx.arc(0, -34, 4.5, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.fillStyle = "#73879e";
+    rRect(-18, 4, 36, 24, 4);
+    ctx.fill();
+    ctx.fillStyle = "#889eb8";
+    rRect(-20, -22, 40, 25, 5);
+    ctx.fill();
+
+    if (isBack) {
+      ctx.strokeStyle = "#d6af6d";
+      ctx.lineWidth = 3;
+      ctx.beginPath();
+      ctx.arc(-7, 16, 5, 0, Math.PI * 2);
+      ctx.arc(7, 16, 5, 0, Math.PI * 2);
+      ctx.stroke();
+    } else {
+      ctx.fillStyle = "#48586b";
+      ctx.fillRect(-10, 10, 20, 4);
+      drawEyesPair(-9, 9, -10, 6.0, f.openAmount, pdx, pdy);
+    }
+  }
+
+  function drawCatCushion(f, isBack, pdx, pdy) {
+    ctx.fillStyle = "#5e5d7a";
+    ctx.beginPath();
+    ctx.moveTo(-23, -8); ctx.lineTo(-19, -29); ctx.lineTo(-5, -18); ctx.closePath(); ctx.fill();
+    ctx.beginPath();
+    ctx.moveTo(23, -8);  ctx.lineTo(19, -29);  ctx.lineTo(5, -18);  ctx.closePath(); ctx.fill();
+
+    ctx.beginPath();
+    ctx.ellipse(0, 0, 27, 22, 0, 0, Math.PI * 2);
+    ctx.fill();
+
+    if (isBack) {
+      ctx.strokeStyle = "#45445c";
+      ctx.lineWidth = 5.5;
+      ctx.lineCap = "round";
+      ctx.beginPath();
+      ctx.moveTo(0, 14);
+      ctx.quadraticCurveTo(22, 16, 18, -2);
+      ctx.stroke();
+    } else {
+      ctx.strokeStyle = "rgba(230,230,245,0.5)";
+      ctx.lineWidth = 1.6;
+      ctx.beginPath();
+      ctx.moveTo(-19, 4); ctx.lineTo(-29, 2);
+      ctx.moveTo(-19, 8); ctx.lineTo(-28, 9);
+      ctx.moveTo(19, 4);  ctx.lineTo(29, 2);
+      ctx.moveTo(19, 8);  ctx.lineTo(28, 9);
+      ctx.stroke();
+      drawEyesPair(-10.5, 10.5, -2, 6.6, f.openAmount, pdx, pdy);
+    }
+  }
+
+  function drawOwl(f, isBack, pdx, pdy) {
+    ctx.fillStyle = "#826f5b";
+    ctx.beginPath();
+    ctx.ellipse(0, 2, 23, 26, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.beginPath();
+    ctx.moveTo(-18, -14); ctx.lineTo(-23, -27); ctx.lineTo(-8, -20); ctx.fill();
+    ctx.beginPath();
+    ctx.moveTo(18, -14);  ctx.lineTo(23, -27);  ctx.lineTo(8, -20);  ctx.fill();
+
+    if (isBack) {
+      ctx.fillStyle = "#695847";
+      ctx.beginPath();
+      ctx.ellipse(0, 5, 14, 16, 0, 0, Math.PI * 2);
+      ctx.fill();
+    } else {
+      ctx.fillStyle = "#c9b297";
+      ctx.beginPath();
+      ctx.arc(-9.5, -4, 10.5, 0, Math.PI * 2);
+      ctx.arc(9.5, -4, 10.5, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = "#dba15c";
+      ctx.beginPath();
+      ctx.moveTo(-4, 3); ctx.lineTo(4, 3); ctx.lineTo(0, 10); ctx.closePath();
+      ctx.fill();
+      drawEyesPair(-9.5, 9.5, -4, 6.8, f.openAmount, pdx, pdy);
+    }
+  }
+
+  function drawMatryoshka(f, isBack, pdx, pdy) {
+    ctx.fillStyle = "#bd5959";
+    ctx.beginPath();
+    ctx.ellipse(0, 10, 21, 22, 0, 0, Math.PI * 2);
+    ctx.arc(0, -10, 16, 0, Math.PI * 2);
+    ctx.fill();
+
+    if (isBack) {
+      drawSmallStar(0, 10, 8.5, "#ebd080");
+    } else {
+      ctx.fillStyle = "#f2dec9";
+      ctx.beginPath();
+      ctx.arc(0, -9, 12.5, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = "#d6ae60";
+      ctx.beginPath();
+      ctx.arc(0, 14, 7.5, 0, Math.PI * 2);
+      ctx.fill();
+      drawEyesPair(-5.8, 5.8, -9, 4.9, f.openAmount, pdx * 0.75, pdy * 0.75);
+    }
+  }
+
+  function drawFrog(f, isBack, pdx, pdy) {
+    ctx.fillStyle = "#65946d";
+    ctx.beginPath();
+    ctx.ellipse(0, 4, 23, 17, 0, 0, Math.PI * 2);
+    ctx.arc(-10.5, -12, 10, 0, Math.PI * 2);
+    ctx.arc(10.5, -12, 10, 0, Math.PI * 2);
+    ctx.fill();
+
+    if (isBack) {
+      ctx.fillStyle = "#2b3d2e";
+      rRect(-9, -2, 18, 4, 2);
+      ctx.fill();
+    } else {
+      ctx.fillStyle = "#9cc49e";
+      ctx.beginPath();
+      ctx.ellipse(0, 9, 13, 8, 0, 0, Math.PI * 2);
+      ctx.fill();
+      drawEyesPair(-10.5, 10.5, -12, 6.4, f.openAmount, pdx, pdy);
+    }
+  }
+
+  function drawMoonLamp(f, isBack, pdx, pdy) {
+    ctx.fillStyle = "#61514c";
+    rRect(-13, 19, 26, 7, 3);
+    ctx.fill();
+
+    ctx.fillStyle = isBack ? "#bfa97a" : "#f2dfa4";
+    ctx.beginPath();
+    ctx.arc(0, -2, 23, 0, Math.PI * 2);
+    ctx.fill();
+
+    if (!isBack) {
+      drawEyesPair(-8.8, 8.8, -3, 6.0, f.openAmount, pdx, pdy);
+    }
+  }
+
+  function drawDog(f, isBack, pdx, pdy) {
+    ctx.fillStyle = "#bfa382";
+    ctx.beginPath();
+    ctx.ellipse(0, 18, 22, 18, 0, 0, Math.PI * 2);
+    ctx.arc(0, -5, 23, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = "#7d6249";
+    ctx.beginPath();
+    ctx.ellipse(-22, -2, 7.5, 16, 0.2, 0, Math.PI * 2);
+    ctx.ellipse(22, -2, 7.5, 16, -0.2, 0, Math.PI * 2);
+    ctx.fill();
+
+    if (isBack) {
+      ctx.fillStyle = "#7d6249";
+      ctx.beginPath();
+      ctx.ellipse(5, 16, 8.5, 6.5, 0.3, 0, Math.PI * 2);
+      ctx.fill();
+    } else {
+      ctx.fillStyle = "#423225";
+      ctx.beginPath();
+      ctx.arc(0, 3, 4.2, 0, Math.PI * 2);
+      ctx.fill();
+      drawEyesPair(-10, 10, -8, 6.5, f.openAmount, pdx, pdy);
+    }
+  }
+
+  // 顔に被せられた状態の大きくくっきりした道具描画
+  function drawAppliedCover(type, r) {
+    if (type === "towel") {
+      ctx.fillStyle = "#79bce8";
+      ctx.strokeStyle = "#335e80";
+      ctx.lineWidth = 3;
+      rRect(-r * 0.92, -r * 0.88, r * 1.84, r * 1.38, 12);
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = "#e6f5ff";
+      ctx.fillRect(-r * 0.88, -r * 0.08, r * 1.76, 9);
+      // フリンジ
+      for (let x = -r * 0.78; x <= r * 0.78; x += 12) {
+        ctx.fillRect(x - 2, r * 0.5, 4, 8);
+      }
+    } else if (type === "hat") {
+      ctx.fillStyle = "#5c6bc0";
+      ctx.strokeStyle = "#2b356e";
+      ctx.lineWidth = 3;
+      ctx.beginPath();
+      ctx.moveTo(-r * 0.92, r * 0.18);
+      ctx.quadraticCurveTo(0, -r * 1.55, r * 0.48, -r * 1.05);
+      ctx.lineTo(r * 0.92, r * 0.18);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+      drawSmallStar(-6, -r * 0.35, 8, "#ffe794");
+      ctx.fillStyle = "#fff8eb";
+      rRect(-r * 0.98, r * 0.08, r * 1.96, 14, 7);
+      ctx.fill();
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.arc(r * 0.5, -r * 1.05, 10, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+    } else if (type === "futon") {
+      ctx.fillStyle = "#eba844";
+      ctx.strokeStyle = "#7a4d15";
+      ctx.lineWidth = 3;
+      rRect(-r * 1.02, -r * 0.58, r * 2.04, r * 1.52, 18);
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = "#fff1cf";
+      rRect(-r * 0.98, -r * 0.56, r * 1.96, 18, 9);
+      ctx.fill();
+      drawSmallStar(-14, 10, 9, "#fff4c2");
+      drawSmallStar(15, 18, 8, "#fff4c2");
+    } else if (type === "box") {
+      ctx.fillStyle = "#c7945d";
+      ctx.strokeStyle = "#5e3d1e";
+      ctx.lineWidth = 3;
+      rRect(-r * 0.9, -r * 0.85, r * 1.8, r * 1.7, 6);
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = "#deb07c";
+      rRect(-r * 0.96, -r * 0.92, r * 1.92, 18, 4);
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = "#5e3d1e";
+      rRect(-15, -4, 30, 9, 4);
+      ctx.fill();
+    } else if (type === "curtain") {
+      ctx.fillStyle = "#4c5f99";
+      ctx.strokeStyle = "#232e52";
+      ctx.lineWidth = 3;
+      rRect(-r * 0.92, -r * 0.9, r * 1.84, r * 1.75, 6);
+      ctx.fill();
+      ctx.stroke();
+      for (let x = -r * 0.48; x <= r * 0.48; x += r * 0.48) {
+        ctx.beginPath();
+        ctx.moveTo(x, -r * 0.85);
+        ctx.lineTo(x, r * 0.82);
+        ctx.stroke();
+      }
+    } else if (type === "mask") {
+      ctx.fillStyle = "#f2d5eb";
+      ctx.strokeStyle = "#6b4c68";
+      ctx.lineWidth = 2.8;
+      rRect(-r * 0.82, -r * 0.42, r * 1.64, r * 0.68, 16);
+      ctx.fill();
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.arc(-13, -r * 0.08, 7, 0.1 * Math.PI, 0.9 * Math.PI);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.arc(13, -r * 0.08, 7, 0.1 * Math.PI, 0.9 * Math.PI);
+      ctx.stroke();
+    }
+  }
+
+  // =========================================================================
+  // 置ける顔への淡く光る輪（ドラッグ先が一目で分かる視覚フィードバック）
+  // =========================================================================
+  function drawTargetHalos(list) {
+    // 1. 道具をドラッグしている最中：置けるすべての顔に淡く光る輪を表示（開いている顔や一番近い顔はさらに明るく）
+    if (drag && drag.kind === "tool") {
+      const closest = findClosestDropFace(drag.tool.x, drag.tool.y);
+      list.forEach(f => {
+        if (!canPlaceToolOnFace(f)) return;
+        const isClosest = (closest === f);
+        const isOpen = (f.state === "open" || f.state === "waking");
+        const pulse = Math.sin(worldClock * 5.5) * 3;
+        const rad = f.r + (isClosest ? 14 : 9) + pulse;
+
+        ctx.save();
+        // 柔らかい外光輪
+        const g = ctx.createRadialGradient(f.x, f.y, f.r * 0.72, f.x, f.y, rad + 12);
+        const alpha = isClosest ? 0.48 : (isOpen ? 0.34 : 0.18);
+        g.addColorStop(0, "rgba(255, 240, 170, 0)");
+        g.addColorStop(0.65, "rgba(255, 240, 170, " + alpha + ")");
+        g.addColorStop(1, "rgba(255, 240, 170, 0)");
+        ctx.fillStyle = g;
+        ctx.beginPath();
+        ctx.arc(f.x, f.y, rad + 12, 0, Math.PI * 2);
+        ctx.fill();
+
+        // はっきり見える優しい光の輪
+        ctx.strokeStyle = isClosest
+          ? "rgba(255, 246, 185, 0.92)"
+          : (isOpen ? "rgba(255, 238, 170, 0.65)" : "rgba(215, 228, 255, 0.38)");
+        ctx.lineWidth = isClosest ? 4.5 : 3;
+        ctx.setLineDash(isClosest ? [] : [9, 7]);
+        ctx.beginPath();
+        ctx.arc(f.x, f.y, rad, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.restore();
+      });
+      return;
+    }
+
+    // 2. ドラッグしていない通常時も、目を開けている顔には極淡く呼吸する輪を出し、見落としを防ぐ
+    list.forEach(f => {
+      if ((f.state === "open" || f.state === "waking") && !isCoveredByFixedCurtain(f)) {
+        const pulse = 0.16 + Math.sin(worldClock * 3.8 + f.breathPhase) * 0.08;
+        ctx.save();
+        ctx.strokeStyle = "rgba(255, 238, 175, " + (pulse * f.openAmount) + ")";
+        ctx.lineWidth = 2.5;
+        ctx.beginPath();
+        ctx.arc(f.x, f.y, f.r + 7, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.restore();
+      }
+    });
+  }
+
+  // =========================================================================
+  // 隠す道具 6種の描画（半透明の泡を廃止し、大きく鮮明な不透明イラスト＋接地影に！）
+  // =========================================================================
+  function drawToolItem(t, isDragging) {
+    ctx.save();
+    const bob = isDragging ? -6 : Math.sin(worldClock * 2.1 + t.phase) * 2.2;
+    ctx.translate(t.x, t.y + bob);
+    const sc = (isDragging ? 1.18 : 1.0) * t.appearScale;
+    ctx.scale(sc, sc);
+
+    // 泡のような半透明丸は描かず、自然な床・家具上の接地ドロップシャドウのみ描く
+    ctx.fillStyle = isDragging ? "rgba(0, 0, 0, 0.35)" : "rgba(0, 0, 0, 0.28)";
+    ctx.beginPath();
+    ctx.ellipse(0, isDragging ? 30 : 23, 30, 9, 0, 0, Math.PI * 2);
+    ctx.fill();
+
+    drawToolIconGraphic(t.type, 1.32);
+    ctx.restore();
+  }
+
+  // 何の道具か5歳児にも一目でわかる、輪郭線つきの大きくはっきりした道具イラスト
+  function drawToolIconGraphic(type, s) {
+    ctx.save();
+    ctx.scale(s, s);
+    ctx.lineJoin = "round";
+    ctx.lineCap = "round";
+
+    if (type === "towel") {
+      // たたんだ水色しましまタオル（フリンジ付き）
+      ctx.fillStyle = "#5fb0e0";
+      ctx.strokeStyle = "#234a66";
+      ctx.lineWidth = 2.4;
+      rRect(-24, -15, 48, 26, 6);
+      ctx.fill();
+      ctx.stroke();
+      // 重なった下段の折り返し
+      ctx.fillStyle = "#87ccf2";
+      rRect(-24, -18, 48, 22, 6);
+      ctx.fill();
+      ctx.stroke();
+      // 白いストライプ柄
+      ctx.fillStyle = "#ffffff";
+      ctx.fillRect(-22, -7, 44, 5);
+      // タオル端のフリンジ房
+      ctx.strokeStyle = "#ffffff";
+      ctx.lineWidth = 2.2;
+      for (let x = -18; x <= 18; x += 6) {
+        ctx.beginPath();
+        ctx.moveTo(x, 11);
+        ctx.lineTo(x, 16);
+        ctx.stroke();
+      }
+    } else if (type === "hat") {
+      // ポンポンと星模様付きのナイトキャップ帽子
+      ctx.fillStyle = "#5d6cc4";
+      ctx.strokeStyle = "#242c5e";
+      ctx.lineWidth = 2.4;
+      ctx.beginPath();
+      ctx.moveTo(-22, 11);
+      ctx.quadraticCurveTo(-4, -26, 16, -16);
+      ctx.lineTo(22, 11);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+
+      drawSmallStar(-3, -2, 5.5, "#ffe680");
+
+      // もこもこの白い縁とポンポン
+      ctx.fillStyle = "#fff9ed";
+      rRect(-25, 7, 50, 10, 5);
+      ctx.fill();
+      ctx.stroke();
+
+      ctx.beginPath();
+      ctx.arc(18, -16, 7, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+    } else if (type === "futon") {
+      // 白い襟カバーと星模様のふかふかお布団
+      ctx.fillStyle = "#f0aa3c";
+      ctx.strokeStyle = "#6e430c";
+      ctx.lineWidth = 2.4;
+      rRect(-26, -17, 52, 34, 10);
+      ctx.fill();
+      ctx.stroke();
+
+      // 白い折り返しシーツ襟
+      ctx.fillStyle = "#fff6e0";
+      rRect(-26, -17, 52, 12, 7);
+      ctx.fill();
+      ctx.stroke();
+
+      // キルティング縫い目と星マーク
+      ctx.strokeStyle = "rgba(110, 67, 12, 0.35)";
+      ctx.lineWidth = 1.6;
+      ctx.beginPath();
+      ctx.moveTo(-8, -5); ctx.lineTo(-8, 15);
+      ctx.moveTo(9, -5);  ctx.lineTo(9, 15);
+      ctx.stroke();
+      drawSmallStar(-16, 5, 5, "#fff5bd");
+      drawSmallStar(0, 6, 5, "#fff5bd");
+      drawSmallStar(17, 5, 5, "#fff5bd");
+    } else if (type === "box") {
+      // フタと持ち手穴がついたしっかりした木箱・段ボール箱
+      ctx.fillStyle = "#cc975c";
+      ctx.strokeStyle = "#573818";
+      ctx.lineWidth = 2.4;
+      rRect(-22, -13, 44, 30, 4);
+      ctx.fill();
+      ctx.stroke();
+
+      // フタ部分
+      ctx.fillStyle = "#e3b378";
+      rRect(-25, -19, 50, 10, 3);
+      ctx.fill();
+      ctx.stroke();
+
+      // 持ち手穴
+      ctx.fillStyle = "#573818";
+      rRect(-9, -2, 18, 6, 3);
+      ctx.fill();
+    } else if (type === "curtain") {
+      // 金色のカーテンリングとひだ付きのカーテン布
+      ctx.fillStyle = "#4d629e";
+      ctx.strokeStyle = "#202b4d";
+      ctx.lineWidth = 2.4;
+      rRect(-21, -15, 42, 33, 4);
+      ctx.fill();
+      ctx.stroke();
+
+      // カーテンの縦ひだとタッセル帯
+      ctx.beginPath();
+      ctx.moveTo(-7, -14); ctx.lineTo(-7, 17);
+      ctx.moveTo(7, -14);  ctx.lineTo(7, 17);
+      ctx.stroke();
+
+      ctx.fillStyle = "#f0cf7a";
+      ctx.fillRect(-21, 2, 42, 5);
+      ctx.strokeRect(-21, 2, 42, 5);
+
+      // 上部のリング3つ
+      [-13, 0, 13].forEach(rx => {
+        ctx.fillStyle = "#ffe08c";
+        ctx.beginPath();
+        ctx.arc(rx, -17, 4, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+      });
+    } else if (type === "mask") {
+      // バンドと閉じ目マーク付きのふわふわアイマスク
+      ctx.strokeStyle = "#5e405c";
+      ctx.lineWidth = 2.6;
+      ctx.beginPath();
+      ctx.arc(0, -4, 20, Math.PI * 1.05, -0.05 * Math.PI);
+      ctx.stroke();
+
+      ctx.fillStyle = "#f5cde8";
+      ctx.lineWidth = 2.4;
+      rRect(-22, -10, 44, 22, 11);
+      ctx.fill();
+      ctx.stroke();
+
+      // 閉じたまつ毛マーク
+      ctx.beginPath();
+      ctx.arc(-9, 0, 5.5, 0.15 * Math.PI, 0.85 * Math.PI);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.arc(9, 0, 5.5, 0.15 * Math.PI, 0.85 * Math.PI);
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
+
+  // =========================================================================
+  // 連鎖・光柱・暗幕・星のごほうび・非言語ガイド
+  // =========================================================================
+  function drawAppearSparkles() {
+    appearSparkles.forEach(sp => {
+      ctx.save();
+      ctx.globalAlpha = clamp(sp.life, 0, 1);
+      drawSmallStar(sp.x, sp.y, 7, "#fff0a6");
+      ctx.restore();
+    });
+  }
+
+  function drawChainLinks(list) {
+    list.forEach(f => {
+      if (f.state === "open" && f.chainTarget && f.chainProgress > 0) {
+        const t = f.chainTarget;
+        const pulse = 0.4 + Math.sin(worldClock * 6) * 0.18;
+
+        ctx.strokeStyle = "rgba(210, 224, 255, " + pulse + ")";
+        ctx.lineWidth = 2.5;
+        ctx.beginPath();
+        ctx.arc(f.x, f.y, f.r + 8 + Math.sin(worldClock * 5) * 4, 0, Math.PI * 2);
+        ctx.stroke();
+
+        const curX = lerp(f.x, t.x, f.chainProgress);
+        const curY = lerp(f.y, t.y, f.chainProgress);
+        ctx.strokeStyle = "rgba(225, 235, 255, 0.58)";
+        ctx.lineWidth = 3;
+        ctx.setLineDash([7, 7]);
+        ctx.beginPath();
+        ctx.moveTo(f.x, f.y);
+        ctx.lineTo(curX, curY);
+        ctx.stroke();
+        ctx.setLineDash([]);
+
+        ctx.fillStyle = "#ffffff";
+        ctx.beginPath();
+        ctx.arc(curX, curY, 5.5, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    });
+  }
+
+  function drawLightBeamAndDust(pal, progress) {
+    const shift = lerp(-70, 85, progress);
+    const grad = ctx.createLinearGradient(560, 145, 520 + shift, 730);
+    grad.addColorStop(0, rgbStr(pal.beam, pal.beamAlpha));
+    grad.addColorStop(1, rgbStr(pal.beam, 0));
+
+    ctx.fillStyle = grad;
+    ctx.beginPath();
+    ctx.moveTo(462, 352);
+    ctx.lineTo(686, 352);
+    ctx.lineTo(775 + shift, 780);
+    ctx.lineTo(345 + shift, 780);
+    ctx.closePath();
+    ctx.fill();
+
+    dustMotes.forEach(d => {
+      const a = 0.2 + Math.sin(worldClock * 1.9 + d.phase) * 0.1;
+      ctx.fillStyle = "rgba(255, 248, 225, " + a + ")";
+      ctx.beginPath();
+      ctx.arc(d.x, d.y, d.r, 0, Math.PI * 2);
+      ctx.fill();
+    });
+  }
+
+  function drawAmbientLighting(pal) {
+    if (pal.ambientDark <= 0.01) return;
+    ctx.save();
+    const g = ctx.createRadialGradient(786, 462, 40, 600, 420, 760);
+    g.addColorStop(0, "rgba(14, 17, 34, " + (pal.ambientDark * 0.38) + ")");
+    g.addColorStop(1, "rgba(10, 13, 28, " + pal.ambientDark + ")");
+    ctx.fillStyle = g;
+    ctx.fillRect(0, 0, VW, VH);
+    ctx.restore();
+  }
+
+  function drawRewardStars() {
+    if (rewardBannerAlpha > 0.01) {
+      // 全部閉じたごほうび中に天井付近がほんのり金色に輝く穏やかなオーラ
+      const g = ctx.createLinearGradient(0, 0, 0, 220);
+      g.addColorStop(0, "rgba(255, 238, 165, " + (0.22 * rewardBannerAlpha) + ")");
+      g.addColorStop(1, "rgba(255, 238, 165, 0)");
+      ctx.fillStyle = g;
+      ctx.fillRect(0, 0, VW, 220);
+    }
+
+    if (rewardStars.length === 0) return;
+    rewardStars.forEach(s => {
+      ctx.save();
+      ctx.translate(s.x, s.y);
+      ctx.rotate(s.rot);
+      ctx.globalAlpha = clamp(s.alpha, 0, 1);
+      drawSmallStar(0, 0, s.size, "#fff2ad");
+      ctx.restore();
+    });
+  }
+
+  // 文字なしの初回ガイド（クマを横になでて後ろ向きにする動き ＆ タオルを絵に運ぶ動きを交互に表示）
+  function drawNonVerbalGuide() {
+    const cycle = worldClock % 4.4;
+    if (cycle < 2.2) {
+      const bear = FACES[0];
+      if (bear.state !== "open") return;
+      const t = cycle / 2.2;
+      const gx = bear.x - 38 + Math.sin(t * Math.PI) * 76;
+      const gy = bear.y + 8;
+      const alpha = Math.sin(t * Math.PI) * 0.8;
+
+      ctx.save();
+      ctx.strokeStyle = "rgba(255, 246, 195, " + (alpha * 0.7) + ")";
+      ctx.lineWidth = 3.5;
+      ctx.setLineDash([6, 6]);
+      ctx.beginPath();
+      ctx.moveTo(bear.x - 42, gy);
+      ctx.lineTo(bear.x + 42, gy);
+      ctx.stroke();
+      ctx.setLineDash([]);
+
+      ctx.fillStyle = "rgba(255, 250, 220, " + alpha + ")";
+      ctx.beginPath();
+      ctx.arc(gx, gy, 15, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+    } else {
+      const towel = TOOLS[0];
+      const painting = FACES[1];
+      if (!towel.available || painting.state !== "open") return;
+      const t = (cycle - 2.2) / 2.2;
+      const gx = lerp(towel.x, painting.x, t);
+      const gy = lerp(towel.y, painting.y, t) - Math.sin(t * Math.PI) * 30;
+      const alpha = Math.sin(t * Math.PI) * 0.8;
+
+      ctx.save();
+      ctx.strokeStyle = "rgba(255, 246, 195, " + (alpha * 0.55) + ")";
+      ctx.lineWidth = 3;
+      ctx.setLineDash([7, 7]);
+      ctx.beginPath();
+      ctx.moveTo(towel.x, towel.y);
+      ctx.quadraticCurveTo((towel.x + painting.x) * 0.5, painting.y - 30, painting.x, painting.y);
+      ctx.stroke();
+      ctx.setLineDash([]);
+
+      ctx.fillStyle = "rgba(255, 250, 220, " + alpha + ")";
+      ctx.beginPath();
+      ctx.arc(gx, gy, 14, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+    }
+  }
+
+  // =========================================================================
+  // 画面の隅に小さくはっきり表示する明るい細帯（左上：月の印／左下：使った道具）
+  // =========================================================================
+  function drawCornerBrightBars(progress) {
+    // --- (1) 左上の明るいクリーム色の細帯：時間帯バッジ＋閉じさせた目の月の印 ---
+    const topW = Math.min(VW - 90, getTopPillWidth());
+    const topH = 38;
+    const topX = 14;
+    const topY = 10;
+
+    ctx.save();
+    ctx.fillStyle = "rgba(255, 248, 228, 0.92)";
+    ctx.strokeStyle = "#d4be8d";
+    ctx.lineWidth = 2.2;
+    rRect(topX, topY, topW, topH, 19);
+    ctx.fill();
+    ctx.stroke();
+
+    // 時間帯アイコン（夕方→夜→深夜→明け方）
+    const phaseIdx = getPhaseIndex(progress);
+    const badgeColors = ["#e08965", "#435c99", "#212c54", "#e3a398"];
+    const bx = topX + 21, by = topY + 19;
+    ctx.fillStyle = badgeColors[phaseIdx];
+    ctx.beginPath();
+    ctx.arc(bx, by, 13, 0, Math.PI * 2);
+    ctx.fill();
+
+    // 時間進行リング
+    ctx.strokeStyle = "#d99b26";
+    ctx.lineWidth = 2.6;
+    ctx.beginPath();
+    ctx.arc(bx, by, 15.5, -Math.PI * 0.5, -Math.PI * 0.5 + progress * Math.PI * 2);
+    ctx.stroke();
+
+    if (phaseIdx === 0 || phaseIdx === 3) {
+      ctx.fillStyle = "#ffe89e";
+      ctx.beginPath();
+      ctx.arc(bx, by, 5.5, 0, Math.PI * 2);
+      ctx.fill();
+    } else {
+      drawCrescentIcon(bx, by, 6.5, "#fff3b8", badgeColors[phaseIdx]);
+    }
+
+    // 閉じた目のシンボルマーク
+    ctx.strokeStyle = "#5c4a38";
+    ctx.lineWidth = 2.2;
+    ctx.lineCap = "round";
+    ctx.beginPath();
+    ctx.arc(topX + 54, by - 2, 7, 0.15 * Math.PI, 0.85 * Math.PI);
+    ctx.stroke();
+
+    // 溜まった月の印（明るい背景の上に濃い金色の三日月＋茶色の輪郭線でくっきり見える！）
+    const maxVisMoons = 16;
+    const mStart = Math.max(0, moonMarks.length - maxVisMoons);
+    for (let i = mStart; i < moonMarks.length; i++) {
+      const slot = i - mStart;
+      const mx = 96 + slot * 22;
+      const my = by;
+      const sc = 1 + moonMarks[i].pop * 0.45;
+      ctx.save();
+      ctx.translate(mx, my);
+      ctx.scale(sc, sc);
+      drawCrispMoonMark(0, 0, 8.5);
+      ctx.restore();
+    }
+    ctx.restore();
+
+    // --- (2) 左下の明るいクリーム色の細帯：使ったタオルや布団の絵が溜まる ---
+    const botW = Math.min(VW - 40, getBottomPillWidth());
+    const botH = 38;
+    const botX = 14;
+    const botY = VH - botH - 10;
+
+    ctx.save();
+    ctx.fillStyle = "rgba(255, 248, 228, 0.90)";
+    ctx.strokeStyle = "#d4be8d";
+    ctx.lineWidth = 2.2;
+    rRect(botX, botY, botW, botH, 19);
+    ctx.fill();
+    ctx.stroke();
+
+    // 左端の小さな手・お片付けシンボル（ミニ布団マーク）
+    ctx.save();
+    ctx.translate(botX + 22, botY + 19);
+    ctx.globalAlpha = 0.55;
+    drawToolIconGraphic("towel", 0.36);
+    ctx.restore();
+
+    ctx.strokeStyle = "rgba(140, 115, 80, 0.35)";
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    ctx.moveTo(botX + 39, botY + 8);
+    ctx.lineTo(botX + 39, botY + botH - 8);
+    ctx.stroke();
+
+    const maxVisTools = 14;
+    const tStart = Math.max(0, usedToolMarks.length - maxVisTools);
+    for (let i = tStart; i < usedToolMarks.length; i++) {
+      const slot = i - tStart;
+      const item = usedToolMarks[i];
+      const ix = 56 + slot * 28;
+      const iy = botY + 19;
+      const sc = 0.44 * (1 + item.pop * 0.45);
+      ctx.save();
+      ctx.translate(ix, iy);
+      drawToolIconGraphic(item.type, sc);
+      ctx.restore();
+    }
+    ctx.restore();
+
+    // --- 右上の小さな明るい音オン/オフボタン ---
+    ctx.save();
+    ctx.fillStyle = "rgba(255, 248, 228, 0.85)";
+    ctx.strokeStyle = "#d4be8d";
+    ctx.lineWidth = 2;
+    rRect(soundBtnRect.x, soundBtnRect.y, soundBtnRect.w, soundBtnRect.h, 14);
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.translate(soundBtnRect.x + 21, soundBtnRect.y + 20);
+    ctx.fillStyle = Sound.muted ? "#9e9488" : "#594836";
+    ctx.beginPath();
+    ctx.moveTo(-9, -4);
+    ctx.lineTo(-4, -4);
+    ctx.lineTo(2, -9);
+    ctx.lineTo(2, 9);
+    ctx.lineTo(-4, 4);
+    ctx.lineTo(-9, 4);
+    ctx.closePath();
+    ctx.fill();
+    if (!Sound.muted) {
+      ctx.strokeStyle = "#594836";
+      ctx.lineWidth = 2.2;
+      ctx.beginPath();
+      ctx.arc(3, 0, 6, -0.6, 0.6);
+      ctx.stroke();
+    } else {
+      ctx.strokeStyle = "#c95b5b";
+      ctx.lineWidth = 2.4;
+      ctx.beginPath();
+      ctx.moveTo(5, -5); ctx.lineTo(11, 5);
+      ctx.moveTo(11, -5); ctx.lineTo(5, 5);
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
+
+  // 明るいクリーム帯の上でもくっきり鮮明に見える輪郭つき三日月マーク
+  function drawCrispMoonMark(cx, cy, r) {
+    ctx.save();
+    ctx.translate(cx, cy);
+    ctx.fillStyle = "#f5b82e";
+    ctx.strokeStyle = "#7a5310";
+    ctx.lineWidth = 1.8;
+    ctx.beginPath();
+    ctx.arc(0, 0, r, 0.22 * Math.PI, 1.78 * Math.PI, false);
+    ctx.quadraticCurveTo(-r * 0.15, 0, Math.cos(0.22 * Math.PI) * r, Math.sin(0.22 * Math.PI) * r);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  function drawCrescentIcon(cx, cy, r, color, cutColor) {
+    ctx.fillStyle = color;
+    ctx.beginPath();
+    ctx.arc(cx, cy, r, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = cutColor;
+    ctx.beginPath();
+    ctx.arc(cx + r * 0.42, cy - r * 0.18, r * 0.82, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  function drawFlyingParticles() {
+    flyingParticles.forEach(fp => {
+      const ease = 1 - Math.pow(1 - fp.t, 2);
+      const x = lerp(fp.x, fp.tx, ease);
+      const y = lerp(fp.y, fp.ty, ease) - Math.sin(fp.t * Math.PI) * 36;
+      ctx.save();
+      ctx.translate(x, y);
+      if (fp.kind === "moon") {
+        drawCrispMoonMark(0, 0, 10);
+      } else {
+        drawToolIconGraphic(fp.toolType, 0.55);
+      }
+      ctx.restore();
+    });
+  }
+
+  // =========================================================================
+  // メインループ（放置しても世界が止まらず動き続ける）
+  // =========================================================================
+  let lastTime = performance.now();
+  function loop(now) {
+    const dt = Math.max(0, Math.min(0.05, (now - lastTime) / 1000));
+    lastTime = now;
+    update(dt);
+    draw();
+    requestAnimationFrame(loop);
+  }
+  requestAnimationFrame(loop);
+})();
+</script>
+</body>
+</html>
