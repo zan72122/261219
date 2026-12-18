@@ -1,0 +1,2914 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+<title>ぬるい おふろ（ちょうどいい が ない）</title>
+<style>
+  * {
+    box-sizing: border-box;
+    margin: 0;
+    padding: 0;
+    user-select: none;
+    -webkit-user-select: none;
+    -webkit-touch-callout: none;
+  }
+  html, body {
+    width: 100%;
+    height: 100%;
+    overflow: hidden;
+    background: #2b3a4a;
+    touch-action: none;
+    font-family: "Hiragino Maru Gothic ProN", "Rounded Mplus 1c", "Yu Gothic", sans-serif;
+  }
+  canvas {
+    display: block;
+    width: 100vw;
+    height: 100vh;
+    touch-action: none;
+  }
+</style>
+</head>
+<body>
+<canvas id="gameCanvas"></canvas>
+<script>
+(() => {
+  'use strict';
+
+  const canvas = document.getElementById('gameCanvas');
+  const ctx = canvas.getContext('2d');
+
+  // iPad横画面想定の基準仮想解像度
+  const VW = 1280;
+  const VH = 800;
+  let scale = 1;
+  let offsetX = 0;
+  let offsetY = 0;
+
+  function resize() {
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const w = window.innerWidth;
+    const h = window.innerHeight;
+    canvas.width = Math.floor(w * dpr);
+    canvas.height = Math.floor(h * dpr);
+    const sx = canvas.width / VW;
+    const sy = canvas.height / VH;
+    scale = Math.min(sx, sy);
+    offsetX = (canvas.width - VW * scale) * 0.5;
+    offsetY = (canvas.height - VH * scale) * 0.5;
+  }
+  window.addEventListener('resize', resize);
+  resize();
+
+  function toVirtual(clientX, clientY) {
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    return {
+      x: (clientX * dpr - offsetX) / scale,
+      y: (clientY * dpr - offsetY) / scale
+    };
+  }
+
+  function drawRoundRect(c, x, y, w, h, r) {
+    const rad = Math.min(r, w * 0.5, h * 0.5);
+    c.beginPath();
+    c.moveTo(x + rad, y);
+    c.arcTo(x + w, y, x + w, y + h, rad);
+    c.arcTo(x + w, y + h, x, y + h, rad);
+    c.arcTo(x, y + h, x, y, rad);
+    c.arcTo(x, y, x + w, y, rad);
+    c.closePath();
+  }
+
+  function clamp(v, min, max) {
+    return v < min ? min : (v > max ? max : v);
+  }
+  function lerp(a, b, t) {
+    return a + (b - a) * t;
+  }
+
+  // =========================================================
+  // WebAudio 優しい音色エンジン（破裂音なし・心地よい音のみ）
+  // =========================================================
+  class GentleAudio {
+    constructor() {
+      this.ctx = null;
+      this.filter = null;
+      this.master = null;
+      this.muted = false;
+    }
+    init() {
+      if (this.ctx) {
+        if (this.ctx.state === 'suspended') {
+          this.ctx.resume().catch(() => {});
+        }
+        return;
+      }
+      try {
+        const AC = window.AudioContext || window.webkitAudioContext;
+        if (!AC) return;
+        this.ctx = new AC();
+        this.filter = this.ctx.createBiquadFilter();
+        this.filter.type = 'lowpass';
+        this.filter.frequency.value = 2100;
+
+        const comp = this.ctx.createDynamicsCompressor();
+        comp.threshold.value = -16;
+        comp.ratio.value = 6;
+
+        this.master = this.ctx.createGain();
+        this.master.gain.value = 0.36;
+
+        this.filter.connect(comp);
+        comp.connect(this.master);
+        this.master.connect(this.ctx.destination);
+      } catch (e) {
+        this.ctx = null;
+      }
+    }
+    tone(freq, dur = 0.25, type = 'sine', vol = 0.3, slideTo = null, delay = 0) {
+      if (this.muted || !this.ctx) return;
+      try {
+        const now = this.ctx.currentTime + delay;
+        const osc = this.ctx.createOscillator();
+        const g = this.ctx.createGain();
+        osc.type = type;
+        osc.frequency.setValueAtTime(freq, now);
+        if (slideTo !== null) {
+          osc.frequency.exponentialRampToValueAtTime(Math.max(40, slideTo), now + dur);
+        }
+        g.gain.setValueAtTime(0.0001, now);
+        g.gain.linearRampToValueAtTime(vol, now + 0.02);
+        g.gain.exponentialRampToValueAtTime(0.0001, now + dur);
+        osc.connect(g);
+        g.connect(this.filter);
+        osc.start(now);
+        osc.stop(now + dur + 0.03);
+      } catch (e) {}
+    }
+    playColdChain(step = 0) {
+      // 氷がキラーンと順番に凍っていく澄んだベル音
+      const notes = [587.33, 659.25, 783.99, 880.0, 1046.5, 1174.66];
+      const f = notes[step % notes.length];
+      this.tone(f, 0.30, 'sine', 0.25);
+      this.tone(f * 1.5, 0.22, 'triangle', 0.11, null, 0.03);
+    }
+    playHotChain(step = 0) {
+      // ポッポッポー！と順番に蒸気機関車のように噴き上がる丸い音
+      const notes = [261.63, 293.66, 329.63, 392.0, 440.0, 523.25];
+      const f = notes[step % notes.length];
+      this.tone(f, 0.28, 'triangle', 0.28, f * 1.32);
+      this.tone(f * 0.5, 0.20, 'sine', 0.16);
+    }
+    playDeadpan() {
+      // 奇跡のぬるま湯一点止め：「チーン…」と静まり返るおりんの音
+      this.tone(528, 1.0, 'sine', 0.24);
+      this.tone(1056, 0.65, 'sine', 0.08);
+    }
+    playPop(pitch = 1) {
+      this.tone(350 * pitch, 0.15, 'sine', 0.22, 530 * pitch);
+    }
+    playShutter() {
+      this.tone(523.25, 0.11, 'triangle', 0.20);
+      this.tone(659.25, 0.15, 'sine', 0.22, null, 0.07);
+      this.tone(783.99, 0.22, 'sine', 0.20, null, 0.14);
+    }
+    playBamboo() {
+      this.tone(285, 0.11, 'triangle', 0.22, 205);
+      this.tone(420, 0.09, 'sine', 0.15, 370, 0.03);
+    }
+    playStageFanfare() {
+      const chord = [392.0, 493.88, 587.33, 783.99, 987.77];
+      chord.forEach((f, i) => this.tone(f, 0.42, 'sine', 0.16, null, i * 0.07));
+    }
+    playValveTick(val) {
+      const f = 250 + (val + 1) * 180;
+      this.tone(f, 0.05, 'sine', 0.08);
+    }
+  }
+  const sound = new GentleAudio();
+
+  // =========================================================
+  // 4つの時間帯ステージ（背景と入浴動物5〜6匹がはっきり変化！）
+  // =========================================================
+  const STAGES = [
+    {
+      id: 0,
+      name: 'あさの ろてんぶろ',
+      skyTop: '#ffb878',
+      skyMid: '#ffe6ad',
+      skyBot: '#c9f0d8',
+      ground: '#7bb36e',
+      groundDark: '#5b8f52',
+      rockMain: '#858078',
+      rockLight: '#a6a096',
+      rockDark: '#5e5a54',
+      // 朝：カピバラ・ニホンザル・白ウサギ・カエル・アヒル（＋写真蓄積でタヌキ追加）
+      animals: ['capybara', 'monkey', 'rabbit', 'frog', 'duck', 'tanuki'],
+      critter: 'crab'
+    },
+    {
+      id: 1,
+      name: 'ひるの たきのおふろ',
+      skyTop: '#36a8ff',
+      skyMid: '#8ee0ff',
+      skyBot: '#dcfaef',
+      ground: '#52ad5c',
+      groundDark: '#3c8a47',
+      rockMain: '#697d80',
+      rockLight: '#8ea3a6',
+      rockDark: '#485759',
+      // 昼：カピバラ・ジャイアントパンダ・カエル・ペンギン・白ウサギ（＋柴犬）
+      animals: ['capybara', 'panda', 'frog', 'penguin', 'rabbit', 'shiba'],
+      critter: 'snail'
+    },
+    {
+      id: 2,
+      name: 'ゆうがたの うみべぶろ',
+      skyTop: '#4c2c69',
+      skyMid: '#eb6c4d',
+      skyBot: '#ffd06b',
+      ground: '#dea866',
+      groundDark: '#bd8444',
+      rockMain: '#8c6e61',
+      rockLight: '#b08e7f',
+      rockDark: '#5e473e',
+      // 夕方：カピバラ・ペンギン・ウミガメ・アザラシ・アヒル（＋ニホンザル）
+      animals: ['capybara', 'penguin', 'turtle', 'seal', 'duck', 'monkey'],
+      critter: 'hermit'
+    },
+    {
+      id: 3,
+      name: 'よるの ほしぞらゆきみぶろ',
+      skyTop: '#0b132b',
+      skyMid: '#1c2e59',
+      skyBot: '#3d5a8a',
+      ground: '#e2eef8',
+      groundDark: '#bfd3e6',
+      rockMain: '#67748a',
+      rockLight: '#8c9bb3',
+      rockDark: '#444e61',
+      // 夜：カピバラ・白ウサギ・ペンギン・キツネ・ニホンザル（＋パンダ）
+      animals: ['capybara', 'rabbit', 'penguin', 'fox', 'monkey', 'panda'],
+      critter: 'sparrow'
+    }
+  ];
+
+  // リアクション定義（凍る4種、ゆだる4種、その他3種＝計11種）
+  const REACTION_TYPES = {
+    relax:          { cat: 'other', bg: '#9be6b0' }, // 初期ほっこり
+    deadpan:        { cat: 'other', bg: '#d8d8ce' }, // 奇跡のぬるま湯・完全真顔
+    splash_jump:    { cat: 'other', bg: '#84dcff' }, // タップ大ジャンプ
+    freeze_cube:    { cat: 'cold',  bg: '#96ecff' }, // 大氷塊閉じ込めブルブル
+    freeze_shiver:  { cat: 'cold',  bg: '#66ccff' }, // 氷漬けガチガチ大つらら
+    freeze_snowman: { cat: 'cold',  bg: '#d9f5ff' }, // 氷漬けバケツ雪だるま
+    freeze_crystal: { cat: 'cold',  bg: '#b0b8ff' }, // 巨大氷山クリスタル凍結
+    boil_steam:     { cat: 'hot',   bg: '#ff966e' }, // 真っ赤＆頭頂から湯気噴水
+    boil_octopus:   { cat: 'hot',   bg: '#ff5c5c' }, // ゆでダコ膨張＆大噴水ダンス
+    boil_melt:      { cat: 'hot',   bg: '#ff8ca3' }, // 真っ赤とろ〜りお餅溶け＆噴水
+    boil_volcano:   { cat: 'hot',   bg: '#ff427b' }  // 限界熱気大噴火間欠泉＆湯気雲
+  };
+
+  // =========================================================
+  // レイアウト定数（湯船を広く大きく！下部バーは細く明るく！）
+  // =========================================================
+  const BATH = {
+    cx: 640,
+    cy: 520,
+    rx: 535,
+    ry: 175
+  };
+
+  // 下部スリム＆明るい温度バー（高さわずか52pxの明るい木目＆パステルバー）
+  const VALVE_UI = {
+    trackX: 250,
+    trackW: 780,
+    y: 752,
+    barH: 26,
+    knobR: 38
+  };
+
+  // =========================================================
+  // ゲーム状態
+  // =========================================================
+  let stageIdx = 0;
+  let stageTimer = 0;
+  const AUTO_STAGE_SEC = 15; // 無操作でも15秒で次の時間帯へ進む（30秒で2段階以上変化）
+  let photosInCurrentStage = 0; // 写真が3枚溜まるごとに即座に次の時間帯へ進む！
+  let pendingStageAdvance = false;
+  let stageAdvanceDelay = 0;
+  let stageTransition = 0; // 場面切り替え演出
+
+  let tempVal = 0.0;
+  let displayTemp = 0.0;
+  let hasTouchedValve = false;
+  let draggingValve = false;
+  let lastValveTickBucket = 0;
+  let idleTime = 0;
+
+  let currentZone = 'relax';
+  let photoCooldown = 0;
+  let screenShake = 0;
+
+  // 上の紐に大きく吊るされるリアクション写真コレクション
+  const photos = [];
+  const discoveredReactions = new Set();
+  let totalPhotosTaken = 0;
+  let zoomedPhoto = null;
+  let zoomedTimer = 0;
+  let shutterFlash = 0;
+
+  // 入浴動物たち（常時5〜6匹、大きく前後交互配置）
+  let bathers = [];
+  // 浮き物（10種類）
+  const floaters = [];
+
+  // 画面全体＆連鎖エフェクト配列
+  const steams = [];
+  const geyserDrops = [];  // ゆだる時の噴水しぶき・蒸気玉
+  const frostBurst = [];   // 凍る時の氷結晶パーティクル
+  const chainBolts = [];   // 隣の動物へ飛ぶ超目立つ連鎖リング波
+  const splashes = [];
+  const skyParticles = [];
+
+  const clouds = [
+    { x: 180, y: 155, s: 1.05, v: 15 },
+    { x: 590, y: 125, s: 0.85, v: 11 },
+    { x: 1010, y: 165, s: 1.15, v: 18 }
+  ];
+  const stars = Array.from({ length: 52 }, (_, i) => ({
+    x: (i * 179) % VW,
+    y: 45 + ((i * 97) % 235),
+    r: 1.6 + (i % 3),
+    phase: i * 0.8
+  }));
+  let shootingStar = { active: false, x: 0, y: 0, vx: 0, vy: 0, life: 0 };
+
+  // 場面の飾りアニメ用
+  let bambooTimer = 0;
+  let bambooAngle = 0;
+  let critterX = 340;
+  let critterDir = 1;
+
+  // 温度値からリアクションゾーン判定（ぬるま湯は±0.017の超極狭！）
+  function getZoneFromTemp(v) {
+    if (!hasTouchedValve) return 'relax';
+    if (Math.abs(v) <= 0.017) return 'deadpan';
+    if (v < 0) {
+      if (v > -0.28) return 'freeze_cube';
+      if (v > -0.58) return 'freeze_shiver';
+      if (v > -0.84) return 'freeze_snowman';
+      return 'freeze_crystal';
+    } else {
+      if (v < 0.28) return 'boil_steam';
+      if (v < 0.58) return 'boil_octopus';
+      if (v < 0.84) return 'boil_melt';
+      return 'boil_volcano';
+    }
+  }
+
+  // 常時5匹、写真が4枚以上溜まると6匹に増加！
+  function getUnlockedAnimalCount() {
+    return totalPhotosTaken >= 4 ? 6 : 5;
+  }
+
+  // 動物たちを湯船いっぱいに大きく配置（前後ジグザグ配置で重ならず1匹ずつはっきり見える）
+  function rebuildBathers(animateEntry = false) {
+    const st = STAGES[stageIdx];
+    const count = getUnlockedAnimalCount();
+    const list = st.animals.slice(0, count);
+    const nextBathers = [];
+
+    for (let i = 0; i < list.length; i++) {
+      const sp = list[i];
+      const t = list.length === 1 ? 0.5 : i / (list.length - 1);
+      const targetX = lerp(245, 1035, t);
+      // 偶数番目は少し奥、奇数番目は手前にして大きく描いても重ならないようにする
+      const rowOffset = (i % 2 === 0) ? -34 : 36;
+      const curveY = Math.sin(t * Math.PI) * 20;
+      const targetY = 492 + rowOffset + curveY;
+
+      nextBathers.push({
+        idx: i,
+        row: i % 2,
+        species: sp,
+        baseX: targetX,
+        baseY: targetY,
+        x: targetX,
+        y: animateEntry ? targetY - 130 - i * 22 : targetY,
+        vy: animateEntry ? 110 : 0,
+        reaction: currentZone,
+        pendingReaction: null,
+        pendingTimer: 0,
+        reactAnim: 1,
+        chainFlash: 0,
+        breathPhase: i * 1.25,
+        blinkTimer: 1.2 + i * 0.7,
+        jumpOffset: 0,
+        jumpVel: 0
+      });
+    }
+    bathers = nextBathers;
+  }
+
+  // 浮き物10種（温度によって増える蓄積）
+  function spawnFloater(zone, customX, customY) {
+    let pool = ['duck_toy', 'mikan', 'bucket'];
+    if (zone.startsWith('freeze')) {
+      pool = ['ice_gem', 'kakigori', 'snow_duck', 'ice_crown'];
+    } else if (zone.startsWith('boil')) {
+      pool = ['manju', 'tako_wiener', 'onsen_egg', 'mikan'];
+    } else if (zone === 'deadpan') {
+      pool = ['star_flower', 'mikan', 'duck_toy'];
+    }
+    if (totalPhotosTaken >= 3) pool.push('star_flower');
+
+    const kind = pool[Math.floor(Math.random() * pool.length)];
+    const ang = Math.random() * Math.PI * 2;
+    const rad = 0.35 + Math.random() * 0.55;
+    const fx = customX !== undefined ? customX : BATH.cx + Math.cos(ang) * BATH.rx * 0.76 * rad;
+    const fy = customY !== undefined ? customY : BATH.cy + 45 + Math.sin(ang) * BATH.ry * 0.55 * rad;
+
+    floaters.push({
+      kind,
+      x: fx,
+      y: clamp(fy, BATH.cy - 30, BATH.cy + 135),
+      vx: (Math.random() - 0.5) * 34,
+      vy: (Math.random() - 0.5) * 16,
+      bobPhase: Math.random() * Math.PI * 2,
+      scale: 0.1,
+      hop: 20
+    });
+    if (floaters.length > 24) floaters.shift();
+  }
+
+  function initFloaters() {
+    const initKinds = ['duck_toy', 'mikan', 'bucket', 'mikan', 'duck_toy', 'star_flower'];
+    initKinds.forEach((k, i) => {
+      floaters.push({
+        kind: k,
+        x: 270 + i * 145,
+        y: 595 + (i % 2) * 28,
+        vx: (i % 2 === 0 ? 1 : -1) * 16,
+        vy: 6,
+        bobPhase: i * 1.1,
+        scale: 1,
+        hop: 0
+      });
+    });
+  }
+
+  // =========================================================
+  // 隣の動物へ順番にハッキリ伝わる連鎖リアクション発動！
+  // =========================================================
+  function triggerReactionChain(newZone) {
+    currentZone = newZone;
+    // 左端の動物(i=0)から右端へ 0.24秒刻みで順番にドミノ連鎖！
+    const stepDelay = newZone === 'deadpan' ? 0.06 : 0.24;
+    bathers.forEach((b, i) => {
+      b.pendingReaction = newZone;
+      b.pendingTimer = i * stepDelay + 0.02;
+    });
+
+    // 浮き物もポンッと増える
+    spawnFloater(newZone);
+    if (newZone.startsWith('freeze') || newZone.startsWith('boil')) {
+      spawnFloater(newZone);
+    }
+  }
+
+  // =========================================================
+  // リアクション写真の自動撮影＆3枚ごとに次ステージ進行！
+  // =========================================================
+  function captureReactionPhoto(targetBather, reactionKey) {
+    const snap = document.createElement('canvas');
+    snap.width = 160;
+    snap.height = 124;
+    const sctx = snap.getContext('2d');
+
+    const st = STAGES[stageIdx];
+    const info = REACTION_TYPES[reactionKey] || REACTION_TYPES.relax;
+    const g = sctx.createLinearGradient(0, 0, 0, 124);
+    g.addColorStop(0, st.skyMid);
+    g.addColorStop(0.55, info.bg);
+    g.addColorStop(1, reactionKey.startsWith('freeze') ? '#bdf4ff' : (reactionKey.startsWith('boil') ? '#ff7961' : '#65c6db'));
+    sctx.fillStyle = g;
+    sctx.fillRect(0, 0, 160, 124);
+
+    // 動物を大きくアップで撮影
+    sctx.save();
+    sctx.translate(80, 96);
+    sctx.scale(0.76, 0.76);
+    drawAnimalCharacter(sctx, {
+      ...targetBather,
+      x: 0,
+      y: 0,
+      reaction: reactionKey,
+      reactAnim: 1.0,
+      chainFlash: 0,
+      jumpOffset: 0
+    }, performance.now() * 0.001, true);
+    sctx.restore();
+
+    discoveredReactions.add(reactionKey);
+    totalPhotosTaken++;
+    photosInCurrentStage++;
+    shutterFlash = 0.55;
+
+    const prevCount = bathers.length;
+
+    photos.push({
+      img: snap,
+      reaction: reactionKey,
+      species: targetBather.species,
+      stageId: stageIdx,
+      tilt: (Math.random() - 0.5) * 0.14,
+      swingPhase: Math.random() * Math.PI * 2,
+      popScale: 1.65,
+      x: 0,
+      y: 0,
+      w: 112,
+      h: 98
+    });
+    // 上の紐に大きく7枚まで並べて吊るす（古いものは左へ流れて入れ替わる）
+    if (photos.length > 7) {
+      photos.shift();
+    }
+
+    sound.playShutter();
+
+    // 写真が4枚に達したら6匹目が湯船に飛び込む！
+    if (getUnlockedAnimalCount() > prevCount && !pendingStageAdvance) {
+      rebuildBathers(true);
+    }
+
+    // 【直し(4)】リアクション写真が3枚溜まるごとに次の時間帯（朝→昼→夕方→夜）へ進む！
+    if (photosInCurrentStage >= 3 && !pendingStageAdvance) {
+      pendingStageAdvance = true;
+      stageAdvanceDelay = 1.65; // 今の極端な連鎖リアクションをしっかり見せてから次場面へ！
+    }
+  }
+
+  function changeStage(nextIdx) {
+    stageIdx = (nextIdx + STAGES.length) % STAGES.length;
+    stageTimer = 0;
+    photosInCurrentStage = 0;
+    pendingStageAdvance = false;
+    stageTransition = 1.0;
+    skyParticles.length = 0;
+    rebuildBathers(true);
+    spawnFloater(currentZone);
+    sound.playStageFanfare();
+  }
+
+  // 初期化
+  rebuildBathers(false);
+  initFloaters();
+
+  // =========================================================
+  // タップ＆ドラッグ操作（文字なし・直感操作）
+  // =========================================================
+  let activePointerId = null;
+
+  function updateValveFromX(vx) {
+    const raw = ((vx - VALVE_UI.trackX) / VALVE_UI.trackW) * 2 - 1;
+    tempVal = clamp(raw, -1, 1);
+    hasTouchedValve = true;
+    idleTime = 0;
+
+    const bucket = Math.round(tempVal * 18);
+    if (bucket !== lastValveTickBucket) {
+      lastValveTickBucket = bucket;
+      sound.playValveTick(tempVal);
+    }
+
+    const nextZone = getZoneFromTemp(tempVal);
+    if (nextZone !== currentZone) {
+      triggerReactionChain(nextZone);
+    }
+  }
+
+  canvas.addEventListener('pointerdown', (e) => {
+    e.preventDefault();
+    sound.init();
+    idleTime = 0;
+    const p = toVirtual(e.clientX, e.clientY);
+
+    if (zoomedPhoto) {
+      zoomedPhoto = null;
+      sound.playPop(1.2);
+      return;
+    }
+
+    // 1. 左上スピーカーボタン
+    if (Math.hypot(p.x - 46, p.y - 46) <= 32) {
+      sound.muted = !sound.muted;
+      if (!sound.muted) sound.playPop(1.3);
+      return;
+    }
+
+    // 2. 右上の4つの時間帯切り替えボタン（朝・昼・夕方・夜をいつでも直接切り替え可能）
+    for (let i = 0; i < 4; i++) {
+      const bx = 1060 + i * 54;
+      const by = 46;
+      if (Math.hypot(p.x - bx, p.y - by) <= 24) {
+        changeStage(i);
+        return;
+      }
+    }
+
+    // 3. 上の紐に大きく吊るされた写真タップ（拡大表示）
+    for (let i = photos.length - 1; i >= 0; i--) {
+      const ph = photos[i];
+      if (p.x >= ph.x && p.x <= ph.x + ph.w && p.y >= ph.y && p.y <= ph.y + ph.h) {
+        zoomedPhoto = ph;
+        zoomedTimer = 3.5;
+        sound.playPop(1.35);
+        return;
+      }
+    }
+
+    // 4. 下部スリム温度バー＆ハンドル（見た目は細くスッキリ、指の当たり判定は上下ゆとりありで掴みやすい）
+    if (p.y >= 695 && p.x >= 165 && p.x <= 1115) {
+      activePointerId = e.pointerId;
+      draggingValve = true;
+      updateValveFromX(p.x);
+      return;
+    }
+
+    // 5. ししおどしタップ
+    if (p.x >= 60 && p.x <= 215 && p.y >= 360 && p.y <= 500) {
+      triggerShishiodoshi();
+      return;
+    }
+
+    // 6. 浮き物タップ
+    for (let i = floaters.length - 1; i >= 0; i--) {
+      const fl = floaters[i];
+      if (Math.hypot(p.x - fl.x, p.y - fl.y) <= 40) {
+        fl.hop = 28;
+        fl.vx = (Math.random() - 0.5) * 110;
+        fl.vy = (Math.random() - 0.5) * 55;
+        sound.playPop(1.25);
+        addSplash(fl.x, fl.y, '#ffffff', 7);
+        return;
+      }
+    }
+
+    // 7. 動物タップ（びっくり大ジャンプが隣へ順番に連鎖！）
+    for (let i = bathers.length - 1; i >= 0; i--) {
+      const b = bathers[i];
+      if (Math.hypot(p.x - b.x, p.y - (b.y - 36)) <= 82) {
+        bathers.forEach((other, j) => {
+          const dist = Math.abs(j - i);
+          other.pendingReaction = 'splash_jump';
+          other.pendingTimer = dist * 0.17 + 0.01;
+        });
+        spawnFloater(currentZone, b.x, b.y + 35);
+        return;
+      }
+    }
+  });
+
+  canvas.addEventListener('pointermove', (e) => {
+    if (!draggingValve || e.pointerId !== activePointerId) return;
+    e.preventDefault();
+    const p = toVirtual(e.clientX, e.clientY);
+    updateValveFromX(p.x);
+  });
+
+  function endDrag(e) {
+    if (draggingValve && e.pointerId === activePointerId) {
+      draggingValve = false;
+      activePointerId = null;
+      // ぬるま湯（|tempVal| <= 0.017）の外側ギリギリで離すとコロンと極端側へ振れる
+      if (Math.abs(tempVal) > 0.017 && Math.abs(tempVal) < 0.05) {
+        tempVal = tempVal < 0 ? -0.09 : 0.09;
+        const z = getZoneFromTemp(tempVal);
+        if (z !== currentZone) triggerReactionChain(z);
+      }
+    }
+  }
+  canvas.addEventListener('pointerup', endDrag);
+  canvas.addEventListener('pointercancel', endDrag);
+
+  function addSplash(x, y, color, count = 8) {
+    for (let i = 0; i < count; i++) {
+      const a = -Math.PI * (0.12 + Math.random() * 0.76);
+      const sp = 80 + Math.random() * 150;
+      splashes.push({
+        x,
+        y,
+        vx: Math.cos(a) * sp,
+        vy: Math.sin(a) * sp,
+        r: 4.5 + Math.random() * 6,
+        color,
+        life: 0.55 + Math.random() * 0.3
+      });
+    }
+  }
+
+  function addFrostExplosion(x, y) {
+    for (let i = 0; i < 12; i++) {
+      const a = (i / 12) * Math.PI * 2 + Math.random() * 0.3;
+      const sp = 90 + Math.random() * 140;
+      frostBurst.push({
+        x,
+        y,
+        vx: Math.cos(a) * sp,
+        vy: Math.sin(a) * sp - 40,
+        r: 7 + Math.random() * 8,
+        rot: Math.random() * Math.PI,
+        life: 0.75
+      });
+    }
+  }
+
+  function triggerShishiodoshi() {
+    bambooTimer = 0;
+    bambooAngle = 0.65;
+    sound.playBamboo();
+    addSplash(185, 485, '#e3f8ff', 10);
+    floaters.forEach(fl => {
+      fl.vx += 22 + Math.random() * 20;
+      fl.hop = Math.max(fl.hop, 8);
+    });
+  }
+
+  // =========================================================
+  // メイン更新処理（放置しても世界も時間帯も絶えず動き続ける）
+  // =========================================================
+  let lastTime = performance.now();
+
+  function update(dt, nowSec) {
+    idleTime += dt;
+    stageTimer += dt;
+    if (stageTransition > 0) stageTransition = Math.max(0, stageTransition - dt * 1.7);
+    if (shutterFlash > 0) shutterFlash = Math.max(0, shutterFlash - dt * 2.2);
+    if (screenShake > 0) screenShake = Math.max(0, screenShake - dt * 24);
+
+    // 写真3枚蓄積によるステージ進行タイマー
+    if (pendingStageAdvance) {
+      stageAdvanceDelay -= dt;
+      if (stageAdvanceDelay <= 0) {
+        changeStage(stageIdx + 1);
+      }
+    } else if (stageTimer >= AUTO_STAGE_SEC && !draggingValve) {
+      // 放置していても15秒ごとに朝→昼→夕方→夜とテンポよく移り変わる
+      changeStage(stageIdx + 1);
+    }
+
+    // ししおどしの自動動作＆放置時の湧き湯ゆらぎ
+    bambooTimer += dt;
+    if (bambooTimer >= 5.5) {
+      triggerShishiodoshi();
+      if (!draggingValve && idleTime > 7.5) {
+        // 放置中も湧き水や熱湯が注がれて自然に凍る／ゆだるが発生し変化が続く
+        const swing = (Math.random() < 0.5 ? -1 : 1) * (0.25 + Math.random() * 0.55);
+        hasTouchedValve = true;
+        tempVal = clamp(swing, -0.95, 0.95);
+        const z = getZoneFromTemp(tempVal);
+        if (z !== currentZone) triggerReactionChain(z);
+      }
+    }
+    bambooAngle = lerp(bambooAngle, -0.18, dt * 4.2);
+
+    displayTemp = lerp(displayTemp, tempVal, Math.min(1, dt * 13));
+
+    // 岩の上の小動物の歩行
+    const cSpeed = stageIdx === 1 ? 15 : 32;
+    critterX += critterDir * cSpeed * dt;
+    if (critterX > 1060) critterDir = -1;
+    if (critterX < 230) critterDir = 1;
+
+    // 雲と流れ星
+    clouds.forEach(c => {
+      c.x += c.v * dt;
+      if (c.x > VW + 150) c.x = -150;
+    });
+    if (stageIdx === 3) {
+      if (!shootingStar.active && Math.random() < dt * 0.35) {
+        shootingStar = {
+          active: true,
+          x: 220 + Math.random() * 720,
+          y: 70 + Math.random() * 110,
+          vx: 340,
+          vy: 135,
+          life: 0.85
+        };
+      }
+      if (shootingStar.active) {
+        shootingStar.x += shootingStar.vx * dt;
+        shootingStar.y += shootingStar.vy * dt;
+        shootingStar.life -= dt;
+        if (shootingStar.life <= 0) shootingStar.active = false;
+      }
+    }
+
+    // 季節の空パーティクル
+    if (skyParticles.length < 28 && Math.random() < dt * 6) {
+      skyParticles.push({
+        x: Math.random() * VW,
+        y: stageIdx === 2 ? 120 + Math.random() * 120 : -15,
+        vx: stageIdx === 2 ? 48 + Math.random() * 25 : -20 + Math.random() * 40,
+        vy: stageIdx === 2 ? Math.sin(nowSec) * 7 : 36 + Math.random() * 42,
+        rot: Math.random() * Math.PI * 2,
+        s: 0.75 + Math.random() * 0.65
+      });
+    }
+    for (let i = skyParticles.length - 1; i >= 0; i--) {
+      const sp = skyParticles[i];
+      sp.x += sp.vx * dt;
+      sp.y += sp.vy * dt;
+      sp.rot += dt * 1.6;
+      if (sp.y > VH || sp.x > VW + 70 || sp.x < -70) skyParticles.splice(i, 1);
+    }
+
+    // 湯船全体の湯気・冷気ミスト（ゆだる時は猛烈な湯気、ぬるま湯真顔時はピタッと静寂）
+    const steamRate = currentZone === 'deadpan' ? 0.3 : (displayTemp > 0.017 ? 28 : (displayTemp < -0.017 ? 10 : 9));
+    if (Math.random() < dt * steamRate) {
+      const ang = Math.random() * Math.PI * 2;
+      const rr = Math.sqrt(Math.random());
+      const isHot = displayTemp > 0.017;
+      steams.push({
+        x: BATH.cx + Math.cos(ang) * BATH.rx * 0.85 * rr,
+        y: BATH.cy + Math.sin(ang) * BATH.ry * 0.65 * rr,
+        vy: -(35 + Math.random() * 45 + (isHot ? displayTemp * 130 : 0)),
+        r: (isHot ? 20 : 14) + Math.random() * 24,
+        alpha: isHot ? 0.58 : 0.42,
+        cold: displayTemp < -0.017
+      });
+    }
+    for (let i = steams.length - 1; i >= 0; i--) {
+      const st = steams[i];
+      st.y += st.vy * dt;
+      st.x += Math.sin(nowSec * 2.2 + i) * 18 * dt;
+      st.r += dt * 15;
+      st.alpha -= dt * 0.25;
+      if (st.alpha <= 0) steams.splice(i, 1);
+    }
+
+    // ゆだっている動物の頭上から間欠泉の噴水のように湯気玉が噴き出す！
+    bathers.forEach(b => {
+      if (b.reaction.startsWith('boil') && Math.random() < dt * 26) {
+        const power = b.reaction === 'boil_volcano' ? 1.35 : 1.0;
+        geyserDrops.push({
+          x: b.x + (Math.random() - 0.5) * 26,
+          y: b.y - 78,
+          vx: (Math.random() - 0.5) * 145 * power,
+          vy: -(280 + Math.random() * 210) * power,
+          r: 10 + Math.random() * 16,
+          life: 0.85 + Math.random() * 0.3
+        });
+      }
+    });
+    for (let i = geyserDrops.length - 1; i >= 0; i--) {
+      const gd = geyserDrops[i];
+      gd.x += gd.vx * dt;
+      gd.y += gd.vy * dt;
+      gd.vy += 260 * dt; // 噴水のように上がって弧を描く
+      gd.r += dt * 14;
+      gd.life -= dt;
+      if (gd.life <= 0) geyserDrops.splice(i, 1);
+    }
+
+    // 氷結晶バースト更新
+    for (let i = frostBurst.length - 1; i >= 0; i--) {
+      const fb = frostBurst[i];
+      fb.x += fb.vx * dt;
+      fb.y += fb.vy * dt;
+      fb.vy += 220 * dt;
+      fb.rot += dt * 4;
+      fb.life -= dt;
+      if (fb.life <= 0) frostBurst.splice(i, 1);
+    }
+
+    // 動物たちの更新とドミノ連鎖発火
+    if (photoCooldown > 0) photoCooldown -= dt;
+
+    bathers.forEach((b, idx) => {
+      if (b.y < b.baseY) {
+        b.vy += 480 * dt;
+        b.y = Math.min(b.baseY, b.y + b.vy * dt);
+        if (b.y >= b.baseY && b.vy > 45) {
+          b.vy = 0;
+          addSplash(b.x, b.y + 22, '#ffffff', 9);
+          sound.playPop(0.95 + idx * 0.05);
+        }
+      } else {
+        b.y = lerp(b.y, b.baseY, dt * 6);
+      }
+      b.x = lerp(b.x, b.baseX, dt * 6);
+
+      if (b.jumpOffset > 0 || b.jumpVel !== 0) {
+        b.jumpOffset += b.jumpVel * dt;
+        b.jumpVel -= 620 * dt;
+        if (b.jumpOffset <= 0) {
+          b.jumpOffset = 0;
+          b.jumpVel = 0;
+          addSplash(b.x, b.y + 18, '#e8fbff', 7);
+        }
+      }
+
+      b.breathPhase += dt * 2.5;
+      b.blinkTimer -= dt;
+      if (b.blinkTimer < -0.15) b.blinkTimer = 2.0 + Math.random() * 2.6;
+      b.reactAnim += dt;
+      if (b.chainFlash > 0) b.chainFlash = Math.max(0, b.chainFlash - dt * 2.8);
+
+      // 順番に伝わる連鎖発火！
+      if (b.pendingReaction !== null) {
+        b.pendingTimer -= dt;
+        if (b.pendingTimer <= 0) {
+          const nextR = b.pendingReaction;
+          b.pendingReaction = null;
+          b.reaction = nextR;
+          b.reactAnim = 0;
+          b.chainFlash = 1.0;
+
+          if (nextR === 'splash_jump') {
+            b.jumpVel = 270;
+            sound.playPop(0.95 + idx * 0.11);
+          } else if (nextR === 'deadpan') {
+            if (idx === 0) sound.playDeadpan();
+          } else if (nextR.startsWith('freeze')) {
+            b.jumpVel = 115;
+            screenShake = 5;
+            addFrostExplosion(b.x, b.y - 30);
+            sound.playColdChain(idx);
+          } else if (nextR.startsWith('boil')) {
+            b.jumpVel = 155;
+            screenShake = 6;
+            addSplash(b.x, b.y, '#ffe5d9', 10);
+            sound.playHotChain(idx);
+          }
+
+          // 次の隣の動物へ大きく目立つ「氷の衝撃波／熱波リング」を飛ばす！
+          if (idx < bathers.length - 1) {
+            const nb = bathers[idx + 1];
+            chainBolts.push({
+              x1: b.x,
+              y1: b.y - 25,
+              x2: nb.x,
+              y2: nb.y - 25,
+              t: 0,
+              dur: 0.23,
+              mode: nextR.startsWith('freeze') ? 'cold' : (nextR.startsWith('boil') ? 'hot' : 'neutral')
+            });
+          }
+
+          // 連鎖の2匹目（または先頭）でリアクション写真をパシャッと撮影！
+          const shootIdx = Math.min(1, bathers.length - 1);
+          if (idx === shootIdx && nextR !== 'relax') {
+            const isNew = !discoveredReactions.has(nextR);
+            if (isNew || photoCooldown <= 0) {
+              captureReactionPhoto(b, nextR);
+              photoCooldown = 1.85;
+            }
+          }
+        }
+      }
+
+      if (b.reaction === 'splash_jump' && b.jumpOffset === 0 && b.reactAnim > 0.6) {
+        b.reaction = currentZone;
+      }
+    });
+
+    // 隣の動物へ伝わる連鎖リング更新
+    for (let i = chainBolts.length - 1; i >= 0; i--) {
+      const cb = chainBolts[i];
+      cb.t += dt / cb.dur;
+      if (cb.t >= 1) chainBolts.splice(i, 1);
+    }
+
+    // 浮き物の移動（湯船が氷の板になると氷の上にピタッと凍りつく！）
+    const isFrozenSolid = displayTemp < -0.12;
+    const speedMul = isFrozenSolid ? 0.03 : (displayTemp > 0.2 ? 1.85 : 1.0);
+    floaters.forEach(fl => {
+      fl.scale = lerp(fl.scale, 1, dt * 8);
+      fl.hop = Math.max(0, fl.hop - dt * 55);
+      fl.bobPhase += dt * 3.2 * speedMul;
+      fl.x += fl.vx * dt * speedMul;
+      fl.y += fl.vy * dt * speedMul;
+
+      const dx = (fl.x - BATH.cx) / (BATH.rx * 0.80);
+      const dy = (fl.y - (BATH.cy + 34)) / (BATH.ry * 0.65);
+      if (dx * dx + dy * dy > 1) {
+        const ang = Math.atan2(dy, dx);
+        fl.x = BATH.cx + Math.cos(ang) * BATH.rx * 0.79;
+        fl.y = BATH.cy + 34 + Math.sin(ang) * BATH.ry * 0.64;
+        fl.vx = -fl.vx * 0.82;
+        fl.vy = -fl.vy * 0.82;
+      }
+    });
+
+    // 水しぶき
+    for (let i = splashes.length - 1; i >= 0; i--) {
+      const sp = splashes[i];
+      sp.x += sp.vx * dt;
+      sp.y += sp.vy * dt;
+      sp.vy += 400 * dt;
+      sp.life -= dt;
+      if (sp.life <= 0) splashes.splice(i, 1);
+    }
+
+    // 上の紐の写真の揺れ
+    photos.forEach(ph => {
+      ph.popScale = lerp(ph.popScale, 1, dt * 7.5);
+      ph.swingPhase += dt * 2.4;
+    });
+    if (zoomedPhoto) {
+      zoomedTimer -= dt;
+      if (zoomedTimer <= 0) zoomedPhoto = null;
+    }
+  }
+
+  // =========================================================
+  // 描画処理
+  // =========================================================
+  function render(nowSec) {
+    const st = STAGES[stageIdx];
+
+    ctx.save();
+    ctx.fillStyle = st.skyTop;
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+    const shakeX = screenShake > 0 ? (Math.random() - 0.5) * screenShake * 2 : 0;
+    const shakeY = screenShake > 0 ? (Math.random() - 0.5) * screenShake * 2 : 0;
+    ctx.translate(offsetX + shakeX * scale, offsetY + shakeY * scale);
+    ctx.scale(scale, scale);
+
+    // 1. 空グラデーション
+    const skyG = ctx.createLinearGradient(0, 0, 0, 420);
+    skyG.addColorStop(0, st.skyTop);
+    skyG.addColorStop(0.58, st.skyMid);
+    skyG.addColorStop(1, st.skyBot);
+    ctx.fillStyle = skyG;
+    ctx.fillRect(-300, -200, VW + 600, 620);
+
+    // 2. 太陽・夕日・満月と星
+    drawCelestial(nowSec);
+
+    // 3. 富士山・雲・時間帯ごとの大背景（朝竹林・昼の大滝・夕方の海と灯台・夜の雪松）
+    drawStageScenery(st, nowSec);
+
+    // 4. 広い露天風呂の地面
+    const grdG = ctx.createLinearGradient(0, 350, 0, VH);
+    grdG.addColorStop(0, st.ground);
+    grdG.addColorStop(1, st.groundDark);
+    ctx.fillStyle = grdG;
+    ctx.fillRect(-300, 355, VW + 600, VH);
+
+    // 5. 和風の飾り（竹垣・のれん・石灯籠・温泉立札）
+    drawBambooFence(stageIdx === 3);
+    drawNoren(nowSec);
+    drawStoneLantern(1155, 355, stageIdx >= 2, stageIdx === 3, nowSec);
+    drawOnsenSign(78, 412);
+
+    // 6. 大きく広い岩風呂（背面岩＋水面／分厚い氷の板／大沸騰水面）
+    drawBathRocksBack(st);
+    drawBathSurfaceExtreme(nowSec);
+
+    // 7. カコンと動く竹のししおどし（左の湯口）
+    drawShishiodoshi();
+
+    // 8. 動物たちを描画順（奥の列→手前の列）にソートして1匹ずつ大きく描画！
+    const sortedBathers = [...bathers].sort((a, b) => a.y - b.y);
+    sortedBathers.forEach(b => {
+      drawAnimalCharacter(ctx, b, nowSec, false);
+    });
+
+    // 9. 隣の動物へ順番に飛ぶドミノ連鎖ウェーブリング（はっきり見える！）
+    drawChainBolts();
+
+    // 10. 頭上から噴水のように噴き上がる間欠泉湯気＆氷の結晶しぶき
+    drawGeyserAndFrost();
+
+    // 11. 湯船に浮かぶ浮き物たち
+    floaters.forEach(fl => drawFloater(fl));
+
+    // 12. 手前の岩組み・ヒノキ桶と手ぬぐい・歩く小動物
+    drawBathRocksFront(st);
+    drawWoodenBucketAndTowel(1105, 620);
+    drawCritter(st.critter, critterX, 682, critterDir, nowSec);
+
+    // 13. 立ち上る湯気・水しぶき・季節の舞い物
+    steams.forEach(s => {
+      ctx.fillStyle = s.cold
+        ? `rgba(215, 248, 255, ${s.alpha})`
+        : `rgba(255, 255, 255, ${s.alpha})`;
+      ctx.beginPath();
+      ctx.arc(s.x, s.y, s.r, 0, Math.PI * 2);
+      ctx.fill();
+    });
+    splashes.forEach(sp => {
+      ctx.fillStyle = sp.color;
+      ctx.globalAlpha = clamp(sp.life * 1.6, 0, 1);
+      ctx.beginPath();
+      ctx.arc(sp.x, sp.y, sp.r, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.globalAlpha = 1;
+    });
+    drawSkyParticles();
+
+    // 14. 【直し(3)】凍る／ゆだる時の画面全体の霜フレーム＆熱気湯気オーバーレイ
+    drawFullScreenExtremeOverlay(nowSec);
+
+    // 15. 【直し(4)】画面上の紐に大きく吊るされたリアクション写真コレクション＆次の時間帯ゲージ
+    drawHangingPhotosRope(nowSec);
+
+    // 16. 【直し(1)】画面下の細く明るいスリム温度バー＆蛇口ハンドル
+    drawSlimBrightValveBar(nowSec);
+
+    // 17. 左上音量ボタン＆右上4時間帯ボタン
+    drawCornerButtons();
+
+    // 写真撮影時の優しい白フラッシュ
+    if (shutterFlash > 0) {
+      ctx.fillStyle = `rgba(255,255,255,${shutterFlash * 0.35})`;
+      ctx.fillRect(0, 0, VW, VH);
+    }
+
+    // 写真タップ拡大モーダル
+    if (zoomedPhoto) {
+      drawZoomedPhotoModal(nowSec);
+    }
+
+    // ステージ切り替え時のキラキラカーテン演出
+    if (stageTransition > 0) {
+      ctx.fillStyle = `rgba(255, 252, 235, ${stageTransition * 0.45})`;
+      ctx.fillRect(0, 0, VW, VH);
+    }
+
+    ctx.restore();
+  }
+
+  // =========================================================
+  // 画面全体の極端リアクション演出（氷の板・霜張り／大沸騰・熱気噴水）
+  // =========================================================
+  function drawBathSurfaceExtreme(nowSec) {
+    const isCold = displayTemp < -0.017;
+    const isHot = displayTemp > 0.017;
+    const coldAmt = clamp(-displayTemp, 0, 1);
+    const hotAmt = clamp(displayTemp, 0, 1);
+
+    // 基本の湯色
+    let r = 102, g = 214, b = 205;
+    if (isCold) {
+      r = Math.round(lerp(155, 215, coldAmt));
+      g = Math.round(lerp(232, 248, coldAmt));
+      b = 255;
+    } else if (isHot) {
+      r = 255;
+      g = Math.round(lerp(145, 78, hotAmt));
+      b = Math.round(lerp(115, 65, hotAmt));
+    }
+
+    ctx.fillStyle = `rgb(${r},${g},${b})`;
+    ctx.beginPath();
+    ctx.ellipse(BATH.cx, BATH.cy + 16, BATH.rx, BATH.ry, 0, 0, Math.PI * 2);
+    ctx.fill();
+
+    if (isCold) {
+      // 【直し(3)】湯船の表面全体が分厚い「氷の板」に変わる！
+      ctx.save();
+      ctx.beginPath();
+      ctx.ellipse(BATH.cx, BATH.cy + 16, BATH.rx - 6, BATH.ry - 6, 0, 0, Math.PI * 2);
+      ctx.clip();
+
+      // 氷板の鏡面ストライプ反射
+      ctx.fillStyle = `rgba(235, 252, 255, ${0.45 + coldAmt * 0.35})`;
+      ctx.fillRect(BATH.cx - BATH.rx, BATH.cy - BATH.ry, BATH.rx * 2, BATH.ry * 2);
+
+      ctx.fillStyle = 'rgba(255, 255, 255, 0.55)';
+      for (let i = -3; i <= 4; i++) {
+        ctx.beginPath();
+        ctx.moveTo(BATH.cx + i * 165 - 90, BATH.cy - 180);
+        ctx.lineTo(BATH.cx + i * 165 - 30, BATH.cy - 180);
+        ctx.lineTo(BATH.cx + i * 165 - 190, BATH.cy + 200);
+        ctx.lineTo(BATH.cx + i * 165 - 250, BATH.cy + 200);
+        ctx.closePath();
+        ctx.fill();
+      }
+
+      // 氷の板の厚みエッジと大きな氷の亀裂ライン
+      ctx.strokeStyle = 'rgba(255, 255, 255, 0.92)';
+      ctx.lineWidth = 4.5;
+      const cracks = [
+        [[210, 490], [360, 525], [470, 485], [580, 530]],
+        [[710, 470], [830, 520], [970, 495], [1080, 540]],
+        [[390, 590], [540, 625], [690, 585], [860, 635]]
+      ];
+      cracks.forEach(line => {
+        ctx.beginPath();
+        line.forEach(([cx, cy], idx) => {
+          if (idx === 0) ctx.moveTo(cx, cy);
+          else ctx.lineTo(cx, cy);
+        });
+        ctx.stroke();
+      });
+      ctx.restore();
+
+      // 氷板の白い立体フチと湯船から突き出る氷のトゲ
+      ctx.strokeStyle = '#ffffff';
+      ctx.lineWidth = 7;
+      ctx.beginPath();
+      ctx.ellipse(BATH.cx, BATH.cy + 14, BATH.rx - 8, BATH.ry - 8, 0, 0, Math.PI * 2);
+      ctx.stroke();
+    } else if (isHot) {
+      // 【直し(3)】湯船全体がグツグツ真っ赤・オレンジに大沸騰し巨大な泡と熱気柱が立つ！
+      for (let i = 0; i < 16; i++) {
+        const bx = 210 + ((i * 97 + Math.floor(nowSec * 65)) % 860);
+        const by = 435 + ((i * 67) % 175);
+        const br = 10 + ((nowSec * 36 + i * 7) % 26);
+        ctx.fillStyle = 'rgba(255, 235, 180, 0.45)';
+        ctx.strokeStyle = 'rgba(255, 255, 240, 0.9)';
+        ctx.lineWidth = 3;
+        ctx.beginPath();
+        ctx.arc(bx, by, br, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+      }
+    } else {
+      // 穏やかな水面波紋
+      ctx.strokeStyle = 'rgba(255,255,255,0.42)';
+      ctx.lineWidth = 3;
+      for (let i = 0; i < 4; i++) {
+        const wy = 465 + i * 42;
+        ctx.beginPath();
+        ctx.moveTo(220 + i * 30, wy + Math.sin(nowSec * 2 + i) * 4);
+        ctx.quadraticCurveTo(640, wy + Math.cos(nowSec * 2 + i) * 9, 1060 - i * 30, wy);
+        ctx.stroke();
+      }
+    }
+  }
+
+  function drawFullScreenExtremeOverlay(nowSec) {
+    if (displayTemp < -0.05) {
+      // 画面の四隅にキラキラ氷の霜（フロスト）が張り詰める！
+      const alpha = clamp((-displayTemp) * 0.65, 0, 0.62);
+      const rg = ctx.createRadialGradient(VW * 0.5, VH * 0.5, 340, VW * 0.5, VH * 0.5, 760);
+      rg.addColorStop(0, 'rgba(180, 240, 255, 0)');
+      rg.addColorStop(1, `rgba(175, 242, 255, ${alpha})`);
+      ctx.fillStyle = rg;
+      ctx.fillRect(0, 0, VW, VH);
+
+      // 四隅の氷結晶模様
+      ctx.strokeStyle = `rgba(255, 255, 255, ${alpha * 1.1})`;
+      ctx.lineWidth = 4;
+      [[35, 130], [1245, 130], [35, 690], [1245, 690]].forEach(([cx, cy]) => {
+        for (let k = 0; k < 3; k++) {
+          const a = (k * Math.PI) / 3 + 0.2;
+          ctx.beginPath();
+          ctx.moveTo(cx - Math.cos(a) * 34, cy - Math.sin(a) * 34);
+          ctx.lineTo(cx + Math.cos(a) * 34, cy + Math.sin(a) * 34);
+          ctx.stroke();
+        }
+      });
+    } else if (displayTemp > 0.05) {
+      // 画面全体が熱気サウナのように赤みを帯びてボワボワ脈動する！
+      const pulse = 0.88 + Math.sin(nowSec * 10) * 0.12;
+      const alpha = clamp(displayTemp * 0.52 * pulse, 0, 0.52);
+      const rg = ctx.createRadialGradient(VW * 0.5, VH * 0.5, 330, VW * 0.5, VH * 0.5, 760);
+      rg.addColorStop(0, 'rgba(255, 90, 50, 0)');
+      rg.addColorStop(1, `rgba(255, 72, 42, ${alpha})`);
+      ctx.fillStyle = rg;
+      ctx.fillRect(0, 0, VW, VH);
+    }
+  }
+
+  function drawChainBolts() {
+    chainBolts.forEach(cb => {
+      const t = clamp(cb.t, 0, 1);
+      const wx = lerp(cb.x1, cb.x2, t);
+      const wy = lerp(cb.y1, cb.y2, t) - Math.sin(t * Math.PI) * 58;
+
+      // 軌跡アーチ線
+      ctx.strokeStyle = cb.mode === 'cold'
+        ? 'rgba(140, 244, 255, 0.9)'
+        : (cb.mode === 'hot' ? 'rgba(255, 110, 65, 0.9)' : 'rgba(255,255,255,0.85)');
+      ctx.lineWidth = 8 * (1 - t * 0.35);
+      ctx.beginPath();
+      ctx.moveTo(cb.x1, cb.y1);
+      ctx.quadraticCurveTo((cb.x1 + cb.x2) * 0.5, Math.min(cb.y1, cb.y2) - 85, wx, wy);
+      ctx.stroke();
+
+      // 先端を飛んでいく大きな連鎖エネルギー球（氷結晶／火の玉）
+      ctx.fillStyle = '#ffffff';
+      ctx.beginPath();
+      ctx.arc(wx, wy, 22, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = cb.mode === 'cold' ? '#00c3ff' : (cb.mode === 'hot' ? '#ff331f' : '#7fd8ff');
+      ctx.lineWidth = 6;
+      ctx.stroke();
+    });
+  }
+
+  function drawGeyserAndFrost() {
+    // ゆだる時の噴水湯気玉
+    geyserDrops.forEach(gd => {
+      const a = clamp(gd.life * 1.1, 0, 0.9);
+      ctx.fillStyle = `rgba(255, 248, 242, ${a})`;
+      ctx.beginPath();
+      ctx.arc(gd.x, gd.y, gd.r, 0, Math.PI * 2);
+      ctx.fill();
+    });
+
+    // 凍る時の氷結晶パーティクル
+    frostBurst.forEach(fb => {
+      ctx.save();
+      ctx.translate(fb.x, fb.y);
+      ctx.rotate(fb.rot);
+      ctx.globalAlpha = clamp(fb.life * 1.4, 0, 1);
+      ctx.fillStyle = '#d4f8ff';
+      ctx.strokeStyle = '#ffffff';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.moveTo(0, -fb.r);
+      ctx.lineTo(fb.r * 0.7, 0);
+      ctx.lineTo(0, fb.r);
+      ctx.lineTo(-fb.r * 0.7, 0);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+      ctx.restore();
+    });
+    ctx.globalAlpha = 1;
+  }
+
+  // =========================================================
+  // 一目で種類が分かる！11種類の動物を大きく個性豊かに描画
+  // =========================================================
+  function drawAnimalCharacter(c, b, nowSec, isPhoto) {
+    const r = b.reaction;
+    const isCold = r.startsWith('freeze');
+    const isHot = r.startsWith('boil');
+
+    // リアクションによる激しい震えや膨張・お餅溶け
+    let shakeX = 0;
+    let shakeY = 0;
+    let sx = 1.18; // 【直し(2)】全体的に1匹ずつ大きく描く！
+    let sy = 1.18;
+    let breath = Math.sin(b.breathPhase) * 4;
+
+    if (r === 'deadpan') {
+      breath = 0; // 真顔時は微動だにしない
+    } else if (isCold) {
+      // 氷塊の中でガタガタ小刻みに震える！
+      shakeX = Math.sin(nowSec * 62 + b.idx * 2) * 7.5;
+      shakeY = Math.cos(nowSec * 54 + b.idx) * 2.5;
+      breath = 0;
+    } else if (r === 'boil_melt') {
+      sx = 1.65;
+      sy = 0.72;
+      shakeX = Math.sin(nowSec * 20 + b.idx) * 5;
+    } else if (isHot) {
+      // 真っ赤に膨らんでボヨンボヨン跳ねるように震える！
+      const puff = 1.26 + Math.sin(nowSec * 24 + b.idx) * 0.1;
+      sx = puff;
+      sy = puff;
+      shakeX = Math.sin(nowSec * 34 + b.idx) * 6;
+    }
+
+    c.save();
+    c.translate(b.x + shakeX, b.y + shakeY + breath - b.jumpOffset);
+
+    // 連鎖が到達した瞬間のハイライトフラッシュ輪っか
+    if (b.chainFlash > 0 && !isPhoto) {
+      c.strokeStyle = isCold ? `rgba(150,248,255,${b.chainFlash})` : `rgba(255,160,90,${b.chainFlash})`;
+      c.lineWidth = 8;
+      c.beginPath();
+      c.arc(0, -35, 75 + (1 - b.chainFlash) * 30, 0, Math.PI * 2);
+      c.stroke();
+    }
+
+    // 足元の水面リング（氷板でない時）
+    if (!isPhoto && displayTemp >= -0.017) {
+      c.strokeStyle = 'rgba(255,255,255,0.55)';
+      c.lineWidth = 3;
+      c.beginPath();
+      c.ellipse(0, 22 + b.jumpOffset * 0.3, 64 * (sx / 1.18), 16, 0, 0, Math.PI * 2);
+      c.stroke();
+    }
+
+    c.save();
+    c.scale(sx, sy);
+
+    // 種族ごとの固有シルエット＆パーツを明確に描き分け！
+    drawDistinctSpeciesBody(c, b.species, isCold, isHot, nowSec);
+
+    // 11種類の極端な顔リアクション
+    drawFaceReaction(c, b, r, nowSec);
+
+    c.restore();
+
+    // 【直し(3)】巨大な氷塊閉じ込め／頭からの大噴水湯気柱などの超特大リアクションエフェクト
+    drawExtremeReactionProps(c, b, r, nowSec, isPhoto);
+
+    c.restore();
+  }
+
+  function drawDistinctSpeciesBody(c, sp, isCold, isHot, nowSec) {
+    // ゆだった時は全員真っ赤に茹で上がる！凍った時は氷ブルーがかる！
+    const hotRed = '#ff3838';
+    const hotSub = '#ff8578';
+    const coldTint = (hex, fallback) => isCold ? fallback : hex;
+
+    if (sp === 'capybara') {
+      // 【カピバラ】横長で四角い大きな鼻面・小さな丸耳・どっしり茶色
+      const main = isHot ? hotRed : coldTint('#b57745', '#82bfe0');
+      const muz  = isHot ? hotSub : coldTint('#85522a', '#5d9ec4');
+      c.fillStyle = main;
+      c.beginPath();
+      c.ellipse(0, 12, 48, 30, 0, Math.PI, 0);
+      c.fill();
+      // 小さな後ろ寄り耳
+      c.beginPath();
+      c.ellipse(-34, -52, 9, 11, -0.3, 0, Math.PI * 2);
+      c.ellipse(34, -52, 9, 11, 0.3, 0, Math.PI * 2);
+      c.fill();
+      // 四角くぽってりしたカピバラ特有の頭
+      drawRoundRect(c, -46, -58, 92, 62, 24);
+      c.fill();
+      // 大きな四角い鼻面（マズル）
+      c.fillStyle = muz;
+      drawRoundRect(c, -24, -36, 48, 31, 13);
+      c.fill();
+      c.fillStyle = '#382110';
+      c.beginPath();
+      c.ellipse(-10, -25, 3.5, 5, -0.2, 0, Math.PI * 2);
+      c.ellipse(10, -25, 3.5, 5, 0.2, 0, Math.PI * 2);
+      c.fill();
+
+    } else if (sp === 'monkey') {
+      // 【ニホンザル】横に出た大きな丸耳・ふさふさベージュ毛・真っ赤なハート型のお顔！
+      const fur  = isHot ? '#ff5947' : coldTint('#b8926a', '#8cc2de');
+      const face = isHot ? '#ff1e1e' : coldTint('#ff7369', '#a6dcff');
+      c.fillStyle = face;
+      c.beginPath();
+      c.arc(-43, -30, 13, 0, Math.PI * 2);
+      c.arc(43, -30, 13, 0, Math.PI * 2);
+      c.fill();
+      c.fillStyle = fur;
+      c.beginPath();
+      c.ellipse(0, 12, 42, 27, 0, Math.PI, 0);
+      c.fill();
+      // 頭のふさふさ毛（ギザギザ冠毛）
+      c.beginPath();
+      c.arc(0, -30, 41, 0, Math.PI * 2);
+      c.moveTo(-16, -65);
+      c.lineTo(0, -77);
+      c.lineTo(16, -65);
+      c.fill();
+      // ハート型の赤いサル顔
+      c.fillStyle = face;
+      c.beginPath();
+      c.arc(-13, -35, 18, 0, Math.PI * 2);
+      c.arc(13, -35, 18, 0, Math.PI * 2);
+      c.ellipse(0, -20, 26, 17, 0, 0, Math.PI * 2);
+      c.fill();
+
+    } else if (sp === 'penguin') {
+      // 【ペンギン】濃紺タキシード・白いお腹とM字顔・黄色い三角くちばし・パタパタ翼フリッパー！
+      const back = isHot ? '#d92626' : coldTint('#263852', '#4c7ea8');
+      const belly = isHot ? '#ff9e96' : '#ffffff';
+      c.fillStyle = back;
+      // パタパタ動くフリッパー翼
+      const flap = Math.sin(nowSec * (isHot ? 26 : 5)) * 0.35;
+      c.save();
+      c.translate(-42, -8);
+      c.rotate(-0.4 - flap);
+      c.beginPath();
+      c.ellipse(0, 0, 16, 8, 0, 0, Math.PI * 2);
+      c.fill();
+      c.restore();
+      c.save();
+      c.translate(42, -8);
+      c.rotate(0.4 + flap);
+      c.beginPath();
+      c.ellipse(0, 0, 16, 8, 0, 0, Math.PI * 2);
+      c.fill();
+      c.restore();
+
+      // 卵型のペンギンボディ
+      c.beginPath();
+      c.ellipse(0, -18, 39, 44, 0, 0, Math.PI * 2);
+      c.fill();
+      // 白い顔〜お腹
+      c.fillStyle = belly;
+      c.beginPath();
+      c.arc(-13, -30, 17, 0, Math.PI * 2);
+      c.arc(13, -30, 17, 0, Math.PI * 2);
+      c.ellipse(0, -8, 28, 26, 0, 0, Math.PI * 2);
+      c.fill();
+      // 黄色いくちばし
+      c.fillStyle = '#ffb01f';
+      c.beginPath();
+      c.moveTo(-12, -24);
+      c.lineTo(12, -24);
+      c.lineTo(0, -13);
+      c.closePath();
+      c.fill();
+
+    } else if (sp === 'rabbit') {
+      // 【白ウサギ】ピンと伸びた超長いピンク耳・真っ白でまん丸なほっぺ！
+      const fur = isHot ? '#ff5252' : coldTint('#ffffff', '#d9f4ff');
+      const inner = isHot ? '#ffadad' : '#ff9ebb';
+      c.fillStyle = fur;
+      // とても長いウサギ耳！
+      c.beginPath();
+      c.ellipse(-18, -82, 12, 34, -0.14, 0, Math.PI * 2);
+      c.ellipse(18, -82, 12, 34, 0.14, 0, Math.PI * 2);
+      c.fill();
+      c.fillStyle = inner;
+      c.beginPath();
+      c.ellipse(-18, -82, 6, 23, -0.14, 0, Math.PI * 2);
+      c.ellipse(18, -82, 6, 23, 0.14, 0, Math.PI * 2);
+      c.fill();
+      // ぷっくり下膨れの白い顔と肩
+      c.fillStyle = fur;
+      c.beginPath();
+      c.ellipse(0, 12, 42, 26, 0, Math.PI, 0);
+      c.ellipse(0, -26, 42, 33, 0, 0, Math.PI * 2);
+      c.fill();
+      // ピンクのちょこんとした鼻とヒゲ
+      c.fillStyle = '#ff6b93';
+      c.beginPath();
+      c.arc(0, -22, 4.5, 0, Math.PI * 2);
+      c.fill();
+
+    } else if (sp === 'frog') {
+      // 【カエル】鮮やかな緑色・頭の上に大きく飛び出した2つの目玉コブ・横に広い口！
+      const skin = isHot ? '#ff4733' : coldTint('#4ec952', '#6fd6d1');
+      const belly = isHot ? '#ffa696' : '#b7f59d';
+      c.fillStyle = skin;
+      c.beginPath();
+      c.ellipse(0, 12, 44, 26, 0, Math.PI, 0);
+      c.ellipse(0, -23, 45, 29, 0, 0, Math.PI * 2);
+      // 頭上に飛び出た大きなカエル目コブ
+      c.arc(-22, -52, 16, 0, Math.PI * 2);
+      c.arc(22, -52, 16, 0, Math.PI * 2);
+      c.fill();
+      c.fillStyle = belly;
+      c.beginPath();
+      c.ellipse(0, -10, 32, 16, 0, 0, Math.PI * 2);
+      c.fill();
+      // ピンクのほっぺ丸
+      c.fillStyle = '#ff8896';
+      c.beginPath();
+      c.arc(-30, -20, 6.5, 0, Math.PI * 2);
+      c.arc(30, -20, 6.5, 0, Math.PI * 2);
+      c.fill();
+
+    } else if (sp === 'panda') {
+      // 【ジャイアントパンダ】黒い丸耳・黒い肩バンド・白黒はっきりしたタレ目パッチ！
+      const white = isHot ? '#ff6b6b' : coldTint('#ffffff', '#dff5ff');
+      const black = isHot ? '#7a1212' : '#22252a';
+      c.fillStyle = black;
+      c.beginPath();
+      c.arc(-31, -55, 14, 0, Math.PI * 2);
+      c.arc(31, -55, 14, 0, Math.PI * 2);
+      c.ellipse(0, 12, 46, 28, 0, Math.PI, 0);
+      c.fill();
+      c.fillStyle = white;
+      c.beginPath();
+      c.ellipse(0, -27, 43, 35, 0, 0, Math.PI * 2);
+      c.fill();
+      // 黒いタレ目アイパッチ
+      c.fillStyle = black;
+      c.beginPath();
+      c.ellipse(-18, -32, 13, 10, -0.35, 0, Math.PI * 2);
+      c.ellipse(18, -32, 13, 10, 0.35, 0, Math.PI * 2);
+      c.ellipse(0, -21, 6, 4, 0, 0, Math.PI * 2);
+      c.fill();
+
+    } else if (sp === 'duck') {
+      // 【黄色いアヒル】鮮やかな黄色・頭のちょんまげ羽・大きなオレンジの平たいクチバシ！
+      const feather = isHot ? '#ff4f38' : coldTint('#ffd92e', '#9ee8ff');
+      c.fillStyle = feather;
+      c.beginPath();
+      c.ellipse(0, 12, 42, 26, 0, Math.PI, 0);
+      c.arc(0, -28, 37, 0, Math.PI * 2);
+      // アヒルの頭頂アホ毛2本
+      c.ellipse(-5, -67, 5, 11, -0.3, 0, Math.PI * 2);
+      c.ellipse(5, -66, 5, 10, 0.35, 0, Math.PI * 2);
+      c.fill();
+      // 大きなオレンジのくちばし
+      c.fillStyle = '#ff7714';
+      c.beginPath();
+      c.ellipse(0, -19, 20, 9.5, 0, 0, Math.PI * 2);
+      c.fill();
+
+    } else if (sp === 'turtle') {
+      // 【ウミガメ】背中に六角模様の大きなドーム甲羅・緑の丸い頭！
+      const shell = isHot ? '#b82518' : '#3e7a44';
+      const skin  = isHot ? '#ff5542' : coldTint('#75c96b', '#87d8de');
+      // 後ろに見える大きな甲羅ドーム
+      c.fillStyle = shell;
+      c.beginPath();
+      c.arc(0, 8, 49, Math.PI, 0);
+      c.fill();
+      c.strokeStyle = '#a4db8a';
+      c.lineWidth = 2.5;
+      c.beginPath();
+      c.arc(0, 8, 44, Math.PI * 1.08, Math.PI * 1.92);
+      c.stroke();
+      // カメの頭
+      c.fillStyle = skin;
+      c.beginPath();
+      c.ellipse(0, -26, 33, 29, 0, 0, Math.PI * 2);
+      c.fill();
+
+    } else if (sp === 'seal') {
+      // 【ゴマフアザラシ】つるんと丸い耳なし水色グレー頭・ぷっくりω型のヒゲ口！
+      const coat = isHot ? '#ff5959' : coldTint('#d6e2ed', '#b8e8ff');
+      c.fillStyle = coat;
+      c.beginPath();
+      c.ellipse(0, 12, 46, 28, 0, Math.PI, 0);
+      c.ellipse(0, -26, 40, 33, 0, 0, Math.PI * 2);
+      c.fill();
+      // ぷっくりマズルとヒゲ
+      c.fillStyle = '#ffffff';
+      c.beginPath();
+      c.arc(-8, -19, 10, 0, Math.PI * 2);
+      c.arc(8, -19, 10, 0, Math.PI * 2);
+      c.fill();
+      c.strokeStyle = '#7b8fa3';
+      c.lineWidth = 2;
+      [-1, 1].forEach(s => {
+        c.beginPath();
+        c.moveTo(s * 15, -21);
+        c.lineTo(s * 34, -24);
+        c.moveTo(s * 15, -17);
+        c.lineTo(s * 33, -15);
+        c.stroke();
+      });
+
+    } else if (sp === 'fox' || sp === 'shiba') {
+      // 【キツネ／柴犬】ピンと大きな三角耳・白い頬毛とシャープな配色
+      const coat = isHot ? '#ff3d2e' : coldTint(sp === 'fox' ? '#f27929' : '#e39e46', '#8cc9ed');
+      const white = isHot ? '#ffa69e' : '#fff7eb';
+      c.fillStyle = coat;
+      // 大きな三角耳（キツネは耳先が黒い）
+      [-26, 26].forEach(dx => {
+        const s = dx < 0 ? -1 : 1;
+        c.beginPath();
+        c.moveTo(dx - 14, -45);
+        c.lineTo(dx + s * 8, -79);
+        c.lineTo(dx + 14, -45);
+        c.closePath();
+        c.fill();
+        if (sp === 'fox') {
+          c.fillStyle = '#2b211b';
+          c.beginPath();
+          c.moveTo(dx - 4 + s * 3, -64);
+          c.lineTo(dx + s * 8, -79);
+          c.lineTo(dx + 7 + s * 2, -64);
+          c.closePath();
+          c.fill();
+          c.fillStyle = coat;
+        }
+      });
+      c.beginPath();
+      c.ellipse(0, 12, 43, 27, 0, Math.PI, 0);
+      c.ellipse(0, -26, 41, 32, 0, 0, Math.PI * 2);
+      c.fill();
+      // 白い頬〜口元
+      c.fillStyle = white;
+      c.beginPath();
+      c.ellipse(-18, -15, 19, 13, 0.2, 0, Math.PI * 2);
+      c.ellipse(18, -15, 19, 13, -0.2, 0, Math.PI * 2);
+      c.ellipse(0, -14, 18, 14, 0, 0, Math.PI * 2);
+      c.fill();
+      c.fillStyle = '#291d17';
+      c.beginPath();
+      c.arc(0, -22, 5, 0, Math.PI * 2);
+      c.fill();
+
+    } else {
+      // 【タヌキ】丸みのある三角耳と目の周りの濃い茶色泥棒マスク模様！
+      const coat = isHot ? '#ff4a3d' : coldTint('#947153', '#87bede');
+      c.fillStyle = '#473323';
+      [-27, 27].forEach(dx => {
+        c.beginPath();
+        c.arc(dx, -54, 12, 0, Math.PI * 2);
+        c.fill();
+      });
+      c.fillStyle = coat;
+      c.beginPath();
+      c.ellipse(0, 12, 44, 27, 0, Math.PI, 0);
+      c.ellipse(0, -26, 42, 33, 0, 0, Math.PI * 2);
+      c.fill();
+      // タヌキの八の字アイマスク模様
+      c.fillStyle = isHot ? '#8f1616' : '#4a3525';
+      c.beginPath();
+      c.ellipse(-17, -31, 14, 10, -0.2, 0, Math.PI * 2);
+      c.ellipse(17, -31, 14, 10, 0.2, 0, Math.PI * 2);
+      c.fill();
+      c.fillStyle = '#f2dfc7';
+      c.beginPath();
+      c.ellipse(0, -16, 15, 10, 0, 0, Math.PI * 2);
+      c.fill();
+    }
+  }
+
+  function drawFaceReaction(c, b, r, nowSec) {
+    const eyeY = b.species === 'frog' ? -52 : -34;
+    const eyeX = b.species === 'capybara' ? 24 : (b.species === 'frog' ? 22 : 17);
+
+    if (r === 'deadpan') {
+      // 【核】奇跡のぬるま湯一点止め：完全無表情の点目と真一文字口「・ ＿ ・」
+      c.fillStyle = '#111111';
+      c.beginPath();
+      c.arc(-eyeX, eyeY, 3.5, 0, Math.PI * 2);
+      c.arc(eyeX, eyeY, 3.5, 0, Math.PI * 2);
+      c.fill();
+      c.strokeStyle = '#111111';
+      c.lineWidth = 3.5;
+      c.beginPath();
+      c.moveTo(-12, -12);
+      c.lineTo(12, -12);
+      c.stroke();
+      return;
+    }
+
+    if (r.startsWith('freeze')) {
+      if (r === 'freeze_cube') {
+        // 氷塊の中で目玉だけ左右にキョロキョロ＆口がブルブル波線
+        const look = Math.sin(nowSec * 7) * 4.5;
+        [-eyeX, eyeX].forEach(ex => {
+          c.fillStyle = '#ffffff';
+          c.beginPath();
+          c.arc(ex, eyeY, 9.5, 0, Math.PI * 2);
+          c.fill();
+          c.fillStyle = '#111';
+          c.beginPath();
+          c.arc(ex + look, eyeY, 4.2, 0, Math.PI * 2);
+          c.fill();
+        });
+        // ガタガタ波線の口
+        c.strokeStyle = '#16354d';
+        c.lineWidth = 3;
+        c.beginPath();
+        c.moveTo(-14, -12);
+        c.lineTo(-7, -16);
+        c.lineTo(0, -11);
+        c.lineTo(7, -16);
+        c.lineTo(14, -12);
+        c.stroke();
+      } else if (r === 'freeze_shiver') {
+        // ＞＜のギザギザ目＆四角く食いしばってガチガチ鳴る歯＋大つらら
+        c.strokeStyle = '#102a42';
+        c.lineWidth = 3.5;
+        c.beginPath();
+        c.moveTo(-eyeX - 7, eyeY - 5);
+        c.lineTo(-eyeX + 2, eyeY);
+        c.lineTo(-eyeX - 7, eyeY + 5);
+        c.moveTo(eyeX + 7, eyeY - 5);
+        c.lineTo(eyeX - 2, eyeY);
+        c.lineTo(eyeX + 7, eyeY + 5);
+        c.stroke();
+
+        c.fillStyle = '#ffffff';
+        drawRoundRect(c, -15, -17, 30, 11, 3);
+        c.fill();
+        c.strokeStyle = '#102a42';
+        c.lineWidth = 2;
+        c.stroke();
+        c.beginPath();
+        c.moveTo(-5, -17);
+        c.lineTo(-5, -6);
+        c.moveTo(5, -17);
+        c.lineTo(5, -6);
+        c.stroke();
+      } else {
+        // 雪だるま／氷山クリスタル：ぐるぐる目やキラキラ白目
+        [-eyeX, eyeX].forEach(ex => {
+          c.fillStyle = '#ffffff';
+          c.strokeStyle = '#1c3b57';
+          c.lineWidth = 2.5;
+          c.beginPath();
+          c.arc(ex, eyeY, 9, 0, Math.PI * 2);
+          c.fill();
+          c.stroke();
+          if (r === 'freeze_snowman') {
+            c.fillStyle = '#1c3b57';
+            c.beginPath();
+            c.arc(ex + Math.cos(nowSec * 10) * 3, eyeY + Math.sin(nowSec * 10) * 3, 3.5, 0, Math.PI * 2);
+            c.fill();
+          }
+        });
+      }
+    } else if (r.startsWith('boil') || r === 'splash_jump') {
+      // ゆだる系：漫画のようにポンッと飛び出した大目玉＆「アチチチ！」と大きく開いた口！
+      const popEye = 10.5 + Math.sin(nowSec * 28) * 1.8;
+      [-eyeX, eyeX].forEach(ex => {
+        c.fillStyle = '#ffffff';
+        c.strokeStyle = '#5c0c0c';
+        c.lineWidth = 2;
+        c.beginPath();
+        c.arc(ex, eyeY, popEye, 0, Math.PI * 2);
+        c.fill();
+        c.stroke();
+
+        if (r === 'boil_melt') {
+          // ぐるぐる渦巻き目
+          c.strokeStyle = '#222';
+          c.lineWidth = 2;
+          c.beginPath();
+          c.arc(ex, eyeY, 5, 0, Math.PI * 1.5);
+          c.stroke();
+        } else {
+          c.fillStyle = '#111111';
+          c.beginPath();
+          c.arc(ex, eyeY, 3.5, 0, Math.PI * 2);
+          c.fill();
+        }
+      });
+      // 大絶叫の開いた口
+      c.fillStyle = '#6e0b0b';
+      c.beginPath();
+      c.ellipse(0, -10, 12, 13, 0, 0, Math.PI * 2);
+      c.fill();
+      c.fillStyle = '#ff7b89';
+      c.beginPath();
+      c.ellipse(0, -4, 8, 5, 0, 0, Math.PI * 2);
+      c.fill();
+    } else {
+      // 初期のほっこり笑顔
+      c.strokeStyle = '#2b1b10';
+      c.lineWidth = 3.2;
+      [-eyeX, eyeX].forEach(ex => {
+        c.beginPath();
+        if (b.blinkTimer < 0) {
+          c.moveTo(ex - 7, eyeY);
+          c.lineTo(ex + 7, eyeY);
+        } else {
+          c.arc(ex, eyeY + 3, 7, Math.PI * 1.1, Math.PI * 1.9);
+        }
+        c.stroke();
+      });
+    }
+  }
+
+  function drawExtremeReactionProps(c, b, r, nowSec, isPhoto) {
+    if (r === 'relax') {
+      // 頭に白い温泉手ぬぐい
+      const topY = b.species === 'rabbit' ? -64 : -70;
+      c.fillStyle = '#ffffff';
+      drawRoundRect(c, -26, topY, 52, 13, 6);
+      c.fill();
+      return;
+    }
+
+    if (r.startsWith('freeze')) {
+      // 【直し(3)】全ての凍るリアクションで、動物が分厚い透明の「氷塊」に閉じ込められてガタガタ震える！
+      if (r === 'freeze_crystal') {
+        // 巨大な尖った氷山クリスタル塊
+        c.fillStyle = 'rgba(170, 238, 255, 0.50)';
+        c.strokeStyle = '#ffffff';
+        c.lineWidth = 5;
+        c.beginPath();
+        c.moveTo(0, -135);
+        c.lineTo(68, -72);
+        c.lineTo(62, 28);
+        c.lineTo(-62, 28);
+        c.lineTo(-68, -72);
+        c.closePath();
+        c.fill();
+        c.stroke();
+      } else {
+        // 大きな四角い氷ブロックにすっぽり閉じ込められる！
+        const h = b.species === 'rabbit' ? 142 : 116;
+        c.fillStyle = 'rgba(170, 240, 255, 0.48)';
+        c.strokeStyle = 'rgba(255, 255, 255, 0.96)';
+        c.lineWidth = 5;
+        drawRoundRect(c, -64, -h + 26, 128, h, 16);
+        c.fill();
+        c.stroke();
+
+        // 氷ブロック表面の斜めツヤ反射ライン
+        c.strokeStyle = 'rgba(255, 255, 255, 0.8)';
+        c.lineWidth = 6;
+        c.beginPath();
+        c.moveTo(-46, -h + 46);
+        c.lineTo(-18, -h + 74);
+        c.moveTo(16, -h + 44);
+        c.lineTo(44, -h + 72);
+        c.stroke();
+      }
+
+      // 氷塊の上から垂れ下がるツララや雪だるまバケツ
+      if (r === 'freeze_shiver') {
+        c.fillStyle = '#dffaff';
+        [-36, 0, 36].forEach((ix, k) => {
+          c.beginPath();
+          c.moveTo(ix - 8, -86);
+          c.lineTo(ix, -56 - (k === 1 ? -10 : 0));
+          c.lineTo(ix + 8, -86);
+          c.closePath();
+          c.fill();
+        });
+      } else if (r === 'freeze_snowman') {
+        c.save();
+        c.translate(4, -98);
+        c.rotate(0.18);
+        c.fillStyle = '#ee3e3e';
+        c.beginPath();
+        c.moveTo(-26, 14);
+        c.lineTo(-19, -22);
+        c.lineTo(19, -22);
+        c.lineTo(26, 14);
+        c.closePath();
+        c.fill();
+        c.restore();
+      }
+
+      // 震えているのが一目で分かる左右のブルブル震え線「(( ))」
+      c.strokeStyle = '#ffffff';
+      c.lineWidth = 3.5;
+      [-76, 76].forEach(sx => {
+        const dir = sx < 0 ? -1 : 1;
+        c.beginPath();
+        c.arc(sx, -35, 18, dir < 0 ? 2.4 : -0.7, dir < 0 ? 3.9 : 0.7);
+        c.stroke();
+      });
+    } else if (r.startsWith('boil')) {
+      // 【直し(3)】頭頂から湯気が「間欠泉の噴水」のように高く激しく噴き出す！
+      const fountainH = r === 'boil_volcano' ? 185 : 135;
+      const colW = r === 'boil_volcano' ? 24 : 16;
+
+      // 中心を勢いよく吹き上がる白い蒸気柱
+      const g = c.createLinearGradient(0, -68, 0, -68 - fountainH);
+      g.addColorStop(0, 'rgba(255, 255, 255, 0.95)');
+      g.addColorStop(0.7, 'rgba(255, 240, 230, 0.85)');
+      g.addColorStop(1, 'rgba(255, 255, 255, 0.0)');
+      c.fillStyle = g;
+      c.beginPath();
+      c.moveTo(-colW * 0.6, -65);
+      c.lineTo(-colW * 1.8, -68 - fountainH);
+      c.lineTo(colW * 1.8, -68 - fountainH);
+      c.lineTo(colW * 0.6, -65);
+      c.closePath();
+      c.fill();
+
+      // 噴水の頂上から左右へアーチ状に吹き上がるモコモコ湯気噴水！
+      for (let i = 0; i < 6; i++) {
+        const prog = ((nowSec * 2.8 + i * 0.16) % 1);
+        const side = i % 2 === 0 ? -1 : 1;
+        const fx = side * prog * (58 + (i % 3) * 16);
+        const fy = -72 - Math.sin(prog * Math.PI * 0.85) * fountainH * 0.9;
+        const fr = (11 + prog * 18) * (isPhoto ? 0.75 : 1);
+        c.fillStyle = `rgba(255, 252, 248, ${(1 - prog * 0.75) * 0.9})`;
+        c.beginPath();
+        c.arc(fx, fy, fr, 0, Math.PI * 2);
+        c.fill();
+      }
+
+      if (r === 'boil_volcano') {
+        // 大噴火時はキラキラ熱気星も噴き出す
+        c.fillStyle = '#ffe659';
+        for (let i = 0; i < 4; i++) {
+          const a = nowSec * 5 + i * 1.57;
+          c.beginPath();
+          c.arc(Math.cos(a) * 58, -125 + Math.sin(a) * 28, 6.5, 0, Math.PI * 2);
+          c.fill();
+        }
+      }
+    } else if (r === 'deadpan') {
+      // 真顔の頭上のシュールな三点リーダー「・・・」
+      c.fillStyle = 'rgba(30,30,30,0.75)';
+      [-16, 0, 16].forEach(dx => {
+        c.beginPath();
+        c.arc(dx, -86, 3.8, 0, Math.PI * 2);
+        c.fill();
+      });
+    }
+  }
+
+  // =========================================================
+  // 【直し(4)】上の紐に大きく吊るして揺れる写真コレクション＆3枚進行ゲージ
+  // =========================================================
+  function drawHangingPhotosRope(nowSec) {
+    // 画面上部に張られた麻紐（背景の空を邪魔せず写真が映える！）
+    ctx.strokeStyle = '#8c5e35';
+    ctx.lineWidth = 5;
+    ctx.beginPath();
+    ctx.moveTo(95, 22);
+    ctx.quadraticCurveTo(560, 44, 1025, 20);
+    ctx.stroke();
+
+    // 左側：カメラ＆「あと何枚で次の時間帯へ進むか」が絵で分かる3つ星スタンプ枠
+    ctx.fillStyle = 'rgba(255, 249, 235, 0.94)';
+    drawRoundRect(ctx, 96, 26, 94, 86, 16);
+    ctx.fill();
+    ctx.strokeStyle = '#b58552';
+    ctx.lineWidth = 3.5;
+    ctx.stroke();
+
+    // カメラの絵アイコン
+    ctx.fillStyle = '#594233';
+    drawRoundRect(ctx, 118, 38, 48, 32, 7);
+    ctx.fill();
+    ctx.fillStyle = '#75dbff';
+    ctx.beginPath();
+    ctx.arc(142, 54, 10, 0, Math.PI * 2);
+    ctx.fill();
+
+    // 3枚ごとに次の時間帯へ進む3つの丸スタンプ（溜まるほど黄色く光る！）
+    for (let s = 0; s < 3; s++) {
+      const filled = s < photosInCurrentStage;
+      const sx = 117 + s * 25;
+      const sy = 91;
+      ctx.fillStyle = filled ? '#ffb726' : '#dfd3c0';
+      ctx.beginPath();
+      ctx.arc(sx, sy, 9.5, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = filled ? '#d97700' : '#b8a892';
+      ctx.lineWidth = 2;
+      ctx.stroke();
+    }
+
+    // 紐に大きく吊るされたポラロイド写真（1枚あたり 108×96px の大型サイズ！）
+    photos.forEach((ph, i) => {
+      const px = 204 + i * 116;
+      const ropeY = 22 + Math.sin(((px - 95) / 930) * Math.PI) * 14;
+      const swing = Math.sin(ph.swingPhase + nowSec * 0.5) * 0.04;
+
+      ph.x = px;
+      ph.y = ropeY;
+      ph.w = 108;
+      ph.h = 98;
+
+      ctx.save();
+      ctx.translate(px + 54, ropeY + 4);
+      ctx.rotate(ph.tilt + swing);
+      ctx.scale(ph.popScale, ph.popScale);
+
+      // 写真のドロップシャドウ
+      ctx.fillStyle = 'rgba(0, 0, 0, 0.22)';
+      drawRoundRect(ctx, -51, 5, 108, 95, 9);
+      ctx.fill();
+
+      // 白い大きなポラロイド台紙
+      ctx.fillStyle = '#fffef9';
+      drawRoundRect(ctx, -54, 0, 108, 95, 9);
+      ctx.fill();
+      ctx.strokeStyle = '#e3d5be';
+      ctx.lineWidth = 2;
+      ctx.stroke();
+
+      // 撮影した動物リアクション絵を大きくくっきり表示
+      ctx.drawImage(ph.img, -47, 7, 94, 73);
+
+      // 紐を挟む大きな木製洗濯ばさみ
+      ctx.fillStyle = '#d98a3c';
+      drawRoundRect(ctx, -7, -12, 14, 23, 4);
+      ctx.fill();
+      ctx.strokeStyle = '#9c5a1a';
+      ctx.lineWidth = 2;
+      ctx.stroke();
+
+      ctx.restore();
+    });
+  }
+
+  // =========================================================
+  // 【直し(1)】細く明るいスリム温度バー＆蛇口ハンドル（湯船を邪魔しない！）
+  // =========================================================
+  function drawSlimBrightValveBar(nowSec) {
+    const tx = VALVE_UI.trackX;
+    const tw = VALVE_UI.trackW;
+    const ty = VALVE_UI.y;
+    const midX = tx + tw * 0.5;
+
+    // 細く明るいヒノキ木目クリーム色のスリムベース（従来の暗い太帯を廃止！）
+    ctx.fillStyle = 'rgba(255, 248, 232, 0.92)';
+    drawRoundRect(ctx, tx - 66, ty - 25, tw + 132, 50, 25);
+    ctx.fill();
+    ctx.strokeStyle = '#cfa772';
+    ctx.lineWidth = 3.5;
+    ctx.stroke();
+
+    // 左側：明るい氷水色バー
+    const coldG = ctx.createLinearGradient(tx, 0, midX - 5, 0);
+    coldG.addColorStop(0, '#24c0ff');
+    coldG.addColorStop(1, '#9eedff');
+    ctx.fillStyle = coldG;
+    drawRoundRect(ctx, tx, ty - 11, tw * 0.5 - 3, 22, 11);
+    ctx.fill();
+
+    // 右側：明るいポカポカ珊瑚オレンジ〜赤バー
+    const hotG = ctx.createLinearGradient(midX + 5, 0, tx + tw, 0);
+    hotG.addColorStop(0, '#ffa170');
+    hotG.addColorStop(1, '#ff3b3b');
+    ctx.fillStyle = hotG;
+    drawRoundRect(ctx, midX + 3, ty - 11, tw * 0.5 - 3, 22, 11);
+    ctx.fill();
+
+    // 【核】中央の極端に狭い「ぬるま湯（ちょうどいい）」ピンポイント1ミリ目盛り！
+    ctx.fillStyle = currentZone === 'deadpan' ? '#ffe63b' : '#6be884';
+    ctx.fillRect(midX - 6, ty - 17, 12, 34);
+    ctx.strokeStyle = '#3b8c4c';
+    ctx.lineWidth = 1.5;
+    ctx.strokeRect(midX - 6, ty - 17, 12, 34);
+
+    // 左端の氷結晶マーク＆右端の太陽炎マーク
+    drawMiniIceIcon(tx - 34, ty);
+    drawMiniFireIcon(tx + tw + 34, ty, nowSec);
+
+    // 明るくて掴みやすい蛇口ハンドル
+    const knobX = midX + displayTemp * (tw * 0.5);
+    const rot = displayTemp * Math.PI * 2.2;
+
+    ctx.save();
+    ctx.translate(knobX, ty);
+
+    ctx.fillStyle = 'rgba(0, 0, 0, 0.22)';
+    ctx.beginPath();
+    ctx.arc(0, 4, VALVE_UI.knobR, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.rotate(rot);
+    const rimCol = displayTemp < -0.017 ? '#24b6ff' : (displayTemp > 0.017 ? '#ff4747' : '#6ccf83');
+    ctx.fillStyle = '#ffffff';
+    ctx.beginPath();
+    ctx.arc(0, 0, VALVE_UI.knobR, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.strokeStyle = rimCol;
+    ctx.lineWidth = 10;
+    ctx.beginPath();
+    ctx.arc(0, 0, VALVE_UI.knobR - 6, 0, Math.PI * 2);
+    ctx.stroke();
+
+    for (let i = 0; i < 4; i++) {
+      const a = (i * Math.PI) / 2;
+      ctx.beginPath();
+      ctx.moveTo(0, 0);
+      ctx.lineTo(Math.cos(a) * (VALVE_UI.knobR - 5), Math.sin(a) * (VALVE_UI.knobR - 5));
+      ctx.stroke();
+    }
+
+    ctx.fillStyle = '#ffd654';
+    ctx.beginPath();
+    ctx.arc(0, 0, 12, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.strokeStyle = '#c4891b';
+    ctx.lineWidth = 2.5;
+    ctx.stroke();
+
+    ctx.restore();
+  }
+
+  function drawMiniIceIcon(x, y) {
+    ctx.strokeStyle = '#29b6f6';
+    ctx.lineWidth = 3.5;
+    for (let i = 0; i < 3; i++) {
+      const a = (i * Math.PI) / 3;
+      ctx.beginPath();
+      ctx.moveTo(x - Math.cos(a) * 15, y - Math.sin(a) * 15);
+      ctx.lineTo(x + Math.cos(a) * 15, y + Math.sin(a) * 15);
+      ctx.stroke();
+    }
+  }
+
+  function drawMiniFireIcon(x, y, nowSec) {
+    const fl = Math.sin(nowSec * 12) * 2;
+    ctx.fillStyle = '#ff4d2e';
+    ctx.beginPath();
+    ctx.moveTo(x, y - 18 + fl);
+    ctx.quadraticCurveTo(x + 17, y - 3, x + 11, y + 13);
+    ctx.quadraticCurveTo(x, y + 19, x - 11, y + 13);
+    ctx.quadraticCurveTo(x - 17, y - 3, x, y - 18 + fl);
+    ctx.fill();
+    ctx.fillStyle = '#ffe054';
+    ctx.beginPath();
+    ctx.arc(x, y + 5, 6, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  // =========================================================
+  // 各ステージ（朝・昼・夕方・夜）の背景と15個以上の飾り描画
+  // =========================================================
+  function drawCelestial(nowSec) {
+    const progress = clamp(stageTimer / AUTO_STAGE_SEC, 0, 1);
+    const cx = lerp(220, 960, progress);
+    const cy = 195 - Math.sin(progress * Math.PI) * 52;
+
+    if (stageIdx === 3) {
+      stars.forEach(sr => {
+        const tw = 0.4 + 0.6 * Math.sin(nowSec * 3.2 + sr.phase);
+        ctx.fillStyle = `rgba(255, 252, 210, ${tw})`;
+        ctx.beginPath();
+        ctx.arc(sr.x, sr.y, sr.r, 0, Math.PI * 2);
+        ctx.fill();
+      });
+      if (shootingStar.active) {
+        ctx.strokeStyle = 'rgba(255,255,220,0.9)';
+        ctx.lineWidth = 3.5;
+        ctx.beginPath();
+        ctx.moveTo(shootingStar.x, shootingStar.y);
+        ctx.lineTo(shootingStar.x - 62, shootingStar.y - 25);
+        ctx.stroke();
+      }
+      ctx.fillStyle = 'rgba(255,245,180,0.22)';
+      ctx.beginPath();
+      ctx.arc(cx, cy, 56, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = '#fff5b5';
+      ctx.beginPath();
+      ctx.arc(cx, cy, 36, 0, Math.PI * 2);
+      ctx.fill();
+    } else {
+      const col = stageIdx === 2 ? '#ff5e36' : (stageIdx === 0 ? '#ffab3d' : '#fff082');
+      ctx.fillStyle = 'rgba(255, 224, 145, 0.28)';
+      ctx.beginPath();
+      ctx.arc(cx, cy, 62, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = col;
+      ctx.beginPath();
+      ctx.arc(cx, cy, 40, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  }
+
+  function drawStageScenery(st, nowSec) {
+    // 遠くの富士山
+    ctx.fillStyle = stageIdx === 3 ? '#293e6b' : (stageIdx === 2 ? '#784569' : '#73a3b8');
+    ctx.beginPath();
+    ctx.moveTo(520, 360);
+    ctx.lineTo(745, 165);
+    ctx.lineTo(815, 165);
+    ctx.lineTo(1045, 360);
+    ctx.closePath();
+    ctx.fill();
+
+    ctx.fillStyle = stageIdx === 2 ? '#ffd5bf' : '#ffffff';
+    ctx.beginPath();
+    ctx.moveTo(745, 165);
+    ctx.lineTo(815, 165);
+    ctx.lineTo(862, 208);
+    ctx.lineTo(822, 198);
+    ctx.lineTo(780, 216);
+    ctx.lineTo(745, 198);
+    ctx.lineTo(698, 208);
+    ctx.closePath();
+    ctx.fill();
+
+    if (stageIdx !== 3) {
+      clouds.forEach(c => {
+        ctx.fillStyle = stageIdx === 2 ? 'rgba(255,198,155,0.78)' : 'rgba(255,255,255,0.84)';
+        ctx.beginPath();
+        ctx.arc(c.x, c.y, 26 * c.s, 0, Math.PI * 2);
+        ctx.arc(c.x + 25 * c.s, c.y - 10 * c.s, 32 * c.s, 0, Math.PI * 2);
+        ctx.arc(c.x + 55 * c.s, c.y, 24 * c.s, 0, Math.PI * 2);
+        ctx.fill();
+      });
+    }
+
+    if (stageIdx === 0) {
+      // 朝：爽やかな竹林とピンクの桜木
+      for (let i = 0; i < 8; i++) {
+        const bx = 75 + i * 54;
+        ctx.strokeStyle = i % 2 === 0 ? '#579c54' : '#73ba6b';
+        ctx.lineWidth = 12;
+        ctx.beginPath();
+        ctx.moveTo(bx, 360);
+        ctx.lineTo(bx + Math.sin(nowSec + i) * 5, 125);
+        ctx.stroke();
+      }
+      ctx.fillStyle = '#ffb5cc';
+      ctx.beginPath();
+      ctx.arc(1180, 240, 68, 0, Math.PI * 2);
+      ctx.arc(1120, 255, 52, 0, Math.PI * 2);
+      ctx.fill();
+    } else if (stageIdx === 1) {
+      // 昼：ダイナミックな白い二段の大滝！
+      ctx.fillStyle = '#53756e';
+      ctx.beginPath();
+      ctx.moveTo(140, 362);
+      ctx.lineTo(215, 130);
+      ctx.lineTo(465, 130);
+      ctx.lineTo(540, 362);
+      ctx.closePath();
+      ctx.fill();
+
+      const wfG = ctx.createLinearGradient(255, 130, 255, 362);
+      wfG.addColorStop(0, '#ebfcff');
+      wfG.addColorStop(1, '#6fd8ff');
+      ctx.fillStyle = wfG;
+      ctx.fillRect(260, 132, 155, 230);
+
+      ctx.strokeStyle = 'rgba(255,255,255,0.9)';
+      ctx.lineWidth = 4.5;
+      for (let i = 0; i < 9; i++) {
+        const lx = 272 + i * 16;
+        const ly = 135 + ((nowSec * 175 + i * 33) % 195);
+        ctx.beginPath();
+        ctx.moveTo(lx, ly);
+        ctx.lineTo(lx, Math.min(358, ly + 38));
+        ctx.stroke();
+      }
+      for (let i = 0; i < 8; i++) {
+        ctx.fillStyle = 'rgba(255,255,255,0.88)';
+        ctx.beginPath();
+        ctx.arc(255 + i * 23, 356 + Math.sin(nowSec * 7 + i) * 4, 18, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    } else if (stageIdx === 2) {
+      // 夕方：オレンジに輝く水平線の海と回転ビーム灯台＆ヨット
+      ctx.fillStyle = '#d9534f';
+      ctx.fillRect(-200, 275, VW + 400, 85);
+      ctx.fillStyle = '#ffe28a';
+      for (let i = 0; i < 14; i++) {
+        const rx = 420 + Math.sin(nowSec * 2.2 + i) * 110 + (i % 3) * 40;
+        const ry = 283 + i * 5.2;
+        ctx.fillRect(rx, ry, 52 - i * 2, 3);
+      }
+      // 白いヨット
+      const boatX = 290 + Math.sin(nowSec * 0.7) * 45;
+      ctx.fillStyle = '#fff5eb';
+      ctx.beginPath();
+      ctx.moveTo(boatX, 272);
+      ctx.lineTo(boatX + 18, 232);
+      ctx.lineTo(boatX + 32, 272);
+      ctx.closePath();
+      ctx.fill();
+
+      // 岬と灯台
+      ctx.fillStyle = '#63413d';
+      ctx.beginPath();
+      ctx.moveTo(980, 315);
+      ctx.lineTo(1140, 270);
+      ctx.lineTo(1290, 315);
+      ctx.closePath();
+      ctx.fill();
+
+      ctx.fillStyle = '#fff8f0';
+      ctx.beginPath();
+      ctx.moveTo(1126, 276);
+      ctx.lineTo(1134, 185);
+      ctx.lineTo(1154, 185);
+      ctx.lineTo(1162, 276);
+      ctx.closePath();
+      ctx.fill();
+      ctx.fillStyle = '#e0483d';
+      ctx.fillRect(1132, 218, 24, 18);
+      const beam = 210 * Math.cos(nowSec * 2.4);
+      ctx.fillStyle = 'rgba(255, 244, 165, 0.36)';
+      ctx.beginPath();
+      ctx.moveTo(1144, 184);
+      ctx.lineTo(1144 + beam, 155);
+      ctx.lineTo(1144 + beam, 214);
+      ctx.closePath();
+      ctx.fill();
+    } else {
+      // 夜：雪をかぶった針葉樹林とミニ雪だるま飾り
+      for (let i = 0; i < 6; i++) {
+        const tx = 110 + i * 95;
+        ctx.fillStyle = '#294a4a';
+        ctx.beginPath();
+        ctx.moveTo(tx, 200);
+        ctx.lineTo(tx - 44, 358);
+        ctx.lineTo(tx + 44, 358);
+        ctx.closePath();
+        ctx.fill();
+        ctx.fillStyle = '#eef7ff';
+        ctx.beginPath();
+        ctx.moveTo(tx, 200);
+        ctx.lineTo(tx - 25, 270);
+        ctx.lineTo(tx + 25, 270);
+        ctx.closePath();
+        ctx.fill();
+      }
+    }
+  }
+
+  function drawBambooFence(isSnowy) {
+    [[20, 260], [1020, 1260]].forEach(([x1, x2]) => {
+      ctx.fillStyle = '#9c7b49';
+      ctx.fillRect(x1, 304, x2 - x1, 10);
+      ctx.fillRect(x1, 340, x2 - x1, 10);
+      for (let x = x1; x <= x2; x += 24) {
+        ctx.fillStyle = '#bd9b64';
+        drawRoundRect(ctx, x, 274, 15, 90, 5);
+        ctx.fill();
+        if (isSnowy) {
+          ctx.fillStyle = '#ffffff';
+          ctx.beginPath();
+          ctx.arc(x + 7.5, 275, 8, Math.PI, 0);
+          ctx.fill();
+        }
+      }
+    });
+  }
+
+  function drawNoren(nowSec) {
+    const sway = Math.sin(nowSec * 2.3) * 5;
+    const nx = 965;
+    const ny = 228;
+    ctx.strokeStyle = '#6b4428';
+    ctx.lineWidth = 7;
+    ctx.beginPath();
+    ctx.moveTo(nx - 10, ny);
+    ctx.lineTo(nx + 148, ny);
+    ctx.stroke();
+
+    for (let i = 0; i < 3; i++) {
+      ctx.fillStyle = '#365899';
+      ctx.beginPath();
+      ctx.moveTo(nx + i * 46, ny + 3);
+      ctx.lineTo(nx + i * 46 + 42, ny + 3);
+      ctx.lineTo(nx + i * 46 + 42 + sway, ny + 74);
+      ctx.lineTo(nx + i * 46 + sway, ny + 74);
+      ctx.closePath();
+      ctx.fill();
+    }
+    ctx.strokeStyle = '#ffffff';
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    ctx.arc(nx + 67 + sway * 0.5, ny + 39, 19, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.fillStyle = '#ffffff';
+    ctx.font = 'bold 21px sans-serif';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText('ゆ', nx + 67 + sway * 0.5, ny + 40);
+  }
+
+  function drawStoneLantern(x, y, lit, snowy, nowSec) {
+    ctx.fillStyle = '#8b8e94';
+    ctx.fillRect(x - 16, y + 32, 32, 46);
+    ctx.fillRect(x - 26, y + 75, 52, 14);
+    drawRoundRect(ctx, x - 24, y - 8, 48, 42, 6);
+    ctx.fill();
+
+    if (lit) {
+      const glow = 0.78 + Math.sin(nowSec * 6) * 0.14;
+      ctx.fillStyle = `rgba(255, 214, 110, ${glow * 0.36})`;
+      ctx.beginPath();
+      ctx.arc(x, y + 12, 48, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = '#ffe17d';
+    } else {
+      ctx.fillStyle = '#575a61';
+    }
+    drawRoundRect(ctx, x - 12, y, 24, 24, 4);
+    ctx.fill();
+
+    ctx.fillStyle = '#75787d';
+    ctx.beginPath();
+    ctx.moveTo(x - 38, y - 6);
+    ctx.lineTo(x, y - 34);
+    ctx.lineTo(x + 38, y - 6);
+    ctx.closePath();
+    ctx.fill();
+    if (snowy) {
+      ctx.fillStyle = '#ffffff';
+      ctx.beginPath();
+      ctx.moveTo(x - 30, y - 10);
+      ctx.lineTo(x, y - 34);
+      ctx.lineTo(x + 30, y - 10);
+      ctx.closePath();
+      ctx.fill();
+    }
+  }
+
+  function drawOnsenSign(x, y) {
+    ctx.fillStyle = '#78502e';
+    ctx.fillRect(x - 6, y, 12, 72);
+    ctx.fillStyle = '#edd1a6';
+    drawRoundRect(ctx, x - 34, y - 42, 68, 52, 10);
+    ctx.fill();
+    ctx.strokeStyle = '#8c5e35';
+    ctx.lineWidth = 3;
+    ctx.stroke();
+
+    ctx.strokeStyle = '#de4b37';
+    ctx.lineWidth = 3.5;
+    ctx.beginPath();
+    ctx.arc(x, y - 10, 16, 0.15 * Math.PI, 0.85 * Math.PI);
+    ctx.stroke();
+    [-9, 0, 9].forEach((dx, i) => {
+      ctx.beginPath();
+      ctx.moveTo(x + dx, y - 13);
+      ctx.quadraticCurveTo(x + dx - 4, y - 22, x + dx + 2, y - 30 - (i === 1 ? 4 : 0));
+      ctx.stroke();
+    });
+  }
+
+  function drawBathRocksBack(st) {
+    for (let i = 0; i < 13; i++) {
+      const a = Math.PI + (i / 12) * Math.PI;
+      const rx = BATH.cx + Math.cos(a) * (BATH.rx + 20);
+      const ry = BATH.cy + Math.sin(a) * (BATH.ry + 12);
+      ctx.fillStyle = i % 2 === 0 ? st.rockMain : st.rockLight;
+      ctx.beginPath();
+      ctx.ellipse(rx, ry, 64, 42, 0, 0, Math.PI * 2);
+      ctx.fill();
+      if (stageIdx === 3 || displayTemp < -0.25) {
+        ctx.fillStyle = '#eef8ff';
+        ctx.beginPath();
+        ctx.ellipse(rx, ry - 20, 44, 14, 0, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+  }
+
+  function drawBathRocksFront(st) {
+    for (let i = 0; i < 14; i++) {
+      const a = (i / 13) * Math.PI;
+      const rx = BATH.cx + Math.cos(a) * (BATH.rx + 14);
+      const ry = BATH.cy + 26 + Math.sin(a) * (BATH.ry + 6);
+      ctx.fillStyle = i % 2 === 0 ? st.rockDark : st.rockMain;
+      ctx.beginPath();
+      ctx.ellipse(rx, ry, 66, 36, 0, 0, Math.PI * 2);
+      ctx.fill();
+      if ((stageIdx === 3 || displayTemp < -0.25) && i % 2 === 0) {
+        ctx.fillStyle = '#ffffff';
+        ctx.beginPath();
+        ctx.ellipse(rx, ry - 18, 44, 12, 0, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+  }
+
+  function drawShishiodoshi() {
+    ctx.save();
+    ctx.translate(132, 438);
+    ctx.fillStyle = '#587842';
+    ctx.fillRect(-10, -8, 18, 66);
+    ctx.save();
+    ctx.rotate(bambooAngle);
+    ctx.fillStyle = '#7bb554';
+    drawRoundRect(ctx, -60, -14, 122, 25, 9);
+    ctx.fill();
+    ctx.strokeStyle = '#4c7830';
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    ctx.moveTo(-12, -14);
+    ctx.lineTo(-12, 11);
+    ctx.moveTo(26, -14);
+    ctx.lineTo(26, 11);
+    ctx.stroke();
+    if (bambooAngle > 0.15) {
+      ctx.fillStyle = displayTemp > 0.02 ? '#ff9e85' : '#b8f2ff';
+      ctx.beginPath();
+      ctx.ellipse(66, 26, 9, 30, -0.3, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.restore();
+    ctx.restore();
+  }
+
+  function drawWoodenBucketAndTowel(x, y) {
+    ctx.fillStyle = '#e0b67e';
+    drawRoundRect(ctx, x - 28, y, 56, 36, 6);
+    ctx.fill();
+    ctx.fillStyle = '#b37d40';
+    ctx.fillRect(x - 29, y + 9, 58, 5);
+    ctx.fillRect(x - 29, y + 23, 58, 5);
+    ctx.fillStyle = '#ffffff';
+    drawRoundRect(ctx, x - 21, y - 9, 42, 12, 4);
+    ctx.fill();
+  }
+
+  function drawCritter(kind, x, y, dir, nowSec) {
+    const step = Math.sin(nowSec * 10) * 3;
+    ctx.save();
+    ctx.translate(x, y + Math.abs(step) * 0.5);
+    ctx.scale(dir, 1);
+    if (kind === 'crab') {
+      ctx.fillStyle = '#eb5440';
+      ctx.beginPath();
+      ctx.ellipse(0, 0, 15, 10, 0, 0, Math.PI * 2);
+      ctx.arc(15, -9, 6, 0.3, Math.PI * 1.8);
+      ctx.arc(-15, -9, 6, 0.3, Math.PI * 1.8);
+      ctx.fill();
+    } else if (kind === 'snail') {
+      ctx.fillStyle = '#f5dfa6';
+      drawRoundRect(ctx, -15, 2, 30, 8, 4);
+      ctx.fill();
+      ctx.fillStyle = '#c48147';
+      ctx.beginPath();
+      ctx.arc(-3, -4, 11, 0, Math.PI * 2);
+      ctx.fill();
+    } else if (kind === 'hermit') {
+      ctx.fillStyle = '#e38556';
+      ctx.beginPath();
+      ctx.moveTo(-15, 6);
+      ctx.lineTo(2, -15);
+      ctx.lineTo(15, 6);
+      ctx.closePath();
+      ctx.fill();
+    } else {
+      ctx.fillStyle = '#ffffff';
+      ctx.beginPath();
+      ctx.arc(0, 0, 12, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = '#8f6144';
+      ctx.beginPath();
+      ctx.arc(-2, -3, 9.5, Math.PI, 0);
+      ctx.fill();
+    }
+    ctx.restore();
+  }
+
+  function drawSkyParticles() {
+    skyParticles.forEach(sp => {
+      ctx.save();
+      ctx.translate(sp.x, sp.y);
+      if (stageIdx === 0) {
+        ctx.rotate(sp.rot);
+        ctx.fillStyle = '#ffb8d2';
+        ctx.beginPath();
+        ctx.ellipse(0, 0, 7.5 * sp.s, 4.2 * sp.s, 0, 0, Math.PI * 2);
+        ctx.fill();
+      } else if (stageIdx === 1) {
+        ctx.rotate(sp.rot);
+        ctx.fillStyle = '#75d152';
+        ctx.beginPath();
+        ctx.ellipse(0, 0, 9 * sp.s, 4.5 * sp.s, 0, 0, Math.PI * 2);
+        ctx.fill();
+      } else if (stageIdx === 2) {
+        ctx.strokeStyle = '#fff5e6';
+        ctx.lineWidth = 2.6;
+        const wing = Math.sin(sp.rot * 3) * 6;
+        ctx.beginPath();
+        ctx.moveTo(-13, wing);
+        ctx.quadraticCurveTo(-5, -5, 0, 0);
+        ctx.quadraticCurveTo(5, -5, 13, wing);
+        ctx.stroke();
+      } else {
+        ctx.fillStyle = 'rgba(255,255,255,0.92)';
+        ctx.beginPath();
+        ctx.arc(0, 0, 4.8 * sp.s, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.restore();
+    });
+  }
+
+  // =========================================================
+  // 浮き物10種類の描画
+  // =========================================================
+  function drawFloater(fl) {
+    const bob = Math.sin(fl.bobPhase) * 4 - fl.hop;
+    ctx.save();
+    ctx.translate(fl.x, fl.y + bob);
+    ctx.scale(fl.scale * 1.12, fl.scale * 1.12);
+
+    if (displayTemp >= -0.017) {
+      ctx.strokeStyle = 'rgba(255,255,255,0.55)';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.ellipse(0, 10 + fl.hop * 0.4, 20, 7, 0, 0, Math.PI * 2);
+      ctx.stroke();
+    }
+
+    switch (fl.kind) {
+      case 'duck_toy':
+        ctx.fillStyle = '#ffd93b';
+        ctx.beginPath();
+        ctx.ellipse(0, 4, 16, 11, 0, 0, Math.PI * 2);
+        ctx.arc(7, -8, 10, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = '#ff7b29';
+        ctx.beginPath();
+        ctx.ellipse(17, -7, 6, 3.5, 0, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = '#222';
+        ctx.beginPath();
+        ctx.arc(10, -10, 2, 0, Math.PI * 2);
+        ctx.fill();
+        break;
+      case 'mikan':
+        ctx.fillStyle = '#ff8c24';
+        ctx.beginPath();
+        ctx.ellipse(0, 0, 15, 12, 0, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = '#48b04b';
+        ctx.beginPath();
+        ctx.ellipse(3, -12, 6, 3, -0.4, 0, Math.PI * 2);
+        ctx.fill();
+        break;
+      case 'bucket':
+        ctx.fillStyle = '#deb073';
+        drawRoundRect(ctx, -15, -8, 30, 18, 4);
+        ctx.fill();
+        ctx.fillStyle = '#a87539';
+        ctx.fillRect(-15, -2, 30, 3);
+        break;
+      case 'ice_gem':
+        ctx.fillStyle = '#b8f4ff';
+        ctx.strokeStyle = '#ffffff';
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.moveTo(0, -16);
+        ctx.lineTo(14, -4);
+        ctx.lineTo(9, 10);
+        ctx.lineTo(-9, 10);
+        ctx.lineTo(-14, -4);
+        ctx.closePath();
+        ctx.fill();
+        ctx.stroke();
+        break;
+      case 'ice_crown':
+        ctx.fillStyle = '#d4f8ff';
+        ctx.strokeStyle = '#ffffff';
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.moveTo(-14, 9);
+        ctx.lineTo(-16, -9);
+        ctx.lineTo(-6, -1);
+        ctx.lineTo(0, -15);
+        ctx.lineTo(6, -1);
+        ctx.lineTo(16, -9);
+        ctx.lineTo(14, 9);
+        ctx.closePath();
+        ctx.fill();
+        ctx.stroke();
+        break;
+      case 'kakigori':
+        ctx.fillStyle = '#ffffff';
+        ctx.beginPath();
+        ctx.arc(0, -6, 13, Math.PI, 0);
+        ctx.fill();
+        ctx.fillStyle = '#ff4f79';
+        ctx.beginPath();
+        ctx.arc(0, -8, 10, Math.PI, 0);
+        ctx.fill();
+        ctx.fillStyle = '#57b9ff';
+        ctx.beginPath();
+        ctx.moveTo(-14, -5);
+        ctx.lineTo(14, -5);
+        ctx.lineTo(9, 10);
+        ctx.lineTo(-9, 10);
+        ctx.closePath();
+        ctx.fill();
+        break;
+      case 'snow_duck':
+        ctx.fillStyle = '#ffffff';
+        ctx.beginPath();
+        ctx.arc(0, 3, 13, 0, Math.PI * 2);
+        ctx.arc(0, -11, 9, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = '#ff5252';
+        ctx.fillRect(-7, -23, 14, 7);
+        break;
+      case 'manju':
+        ctx.fillStyle = '#d49a6a';
+        ctx.beginPath();
+        ctx.arc(0, 3, 15, Math.PI, 0);
+        ctx.closePath();
+        ctx.fill();
+        ctx.strokeStyle = '#8c5228';
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.arc(0, -4, 4, 0, Math.PI * 2);
+        ctx.stroke();
+        break;
+      case 'tako_wiener':
+        ctx.fillStyle = '#ee4848';
+        ctx.beginPath();
+        ctx.arc(0, -6, 11, 0, Math.PI * 2);
+        ctx.fill();
+        [-9, -3, 3, 9].forEach(dx => {
+          ctx.beginPath();
+          ctx.ellipse(dx, 6, 3.2, 7, dx * 0.04, 0, Math.PI * 2);
+          ctx.fill();
+        });
+        break;
+      case 'onsen_egg':
+        ctx.fillStyle = '#fff8eb';
+        ctx.beginPath();
+        ctx.ellipse(0, 0, 15, 11, 0, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = '#ffa21f';
+        ctx.beginPath();
+        ctx.arc(2, -1, 6.5, 0, Math.PI * 2);
+        ctx.fill();
+        break;
+      default:
+        ctx.fillStyle = '#ffe96b';
+        ctx.beginPath();
+        for (let i = 0; i < 10; i++) {
+          const r = i % 2 === 0 ? 16 : 7;
+          const a = (i * Math.PI) / 5 - Math.PI * 0.5;
+          if (i === 0) ctx.moveTo(Math.cos(a) * r, Math.sin(a) * r);
+          else ctx.lineTo(Math.cos(a) * r, Math.sin(a) * r);
+        }
+        ctx.closePath();
+        ctx.fill();
+        break;
+    }
+    ctx.restore();
+  }
+
+  function drawCornerButtons() {
+    // 左上スピーカーボタン
+    ctx.fillStyle = 'rgba(255,255,255,0.9)';
+    ctx.beginPath();
+    ctx.arc(46, 46, 27, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = '#475466';
+    ctx.beginPath();
+    ctx.moveTo(34, 40);
+    ctx.lineTo(43, 40);
+    ctx.lineTo(51, 33);
+    ctx.lineTo(51, 59);
+    ctx.lineTo(43, 52);
+    ctx.lineTo(34, 52);
+    ctx.closePath();
+    ctx.fill();
+
+    if (sound.muted) {
+      ctx.strokeStyle = '#e64545';
+      ctx.lineWidth = 4;
+      ctx.beginPath();
+      ctx.moveTo(32, 32);
+      ctx.lineTo(60, 60);
+      ctx.stroke();
+    } else {
+      ctx.strokeStyle = '#475466';
+      ctx.lineWidth = 3;
+      ctx.beginPath();
+      ctx.arc(52, 46, 8, -0.7, 0.7);
+      ctx.stroke();
+    }
+
+    // 右上の4つの時間帯アイコン（朝・昼・夕方・夜）
+    const icons = [
+      { bg: '#ffd591', fg: '#ff8c2b' },
+      { bg: '#8ce0ff', fg: '#fff15c' },
+      { bg: '#ff9671', fg: '#ff4b3e' },
+      { bg: '#263b6e', fg: '#fff3a1' }
+    ];
+    icons.forEach((ic, i) => {
+      const bx = 1060 + i * 54;
+      const by = 46;
+      ctx.fillStyle = ic.bg;
+      ctx.beginPath();
+      ctx.arc(bx, by, stageIdx === i ? 24 : 18, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = stageIdx === i ? '#ffffff' : 'rgba(255,255,255,0.6)';
+      ctx.lineWidth = stageIdx === i ? 4 : 2;
+      ctx.stroke();
+
+      ctx.fillStyle = ic.fg;
+      ctx.beginPath();
+      ctx.arc(bx, by, 8.5, 0, Math.PI * 2);
+      ctx.fill();
+      if (i === 3) {
+        ctx.fillStyle = ic.bg;
+        ctx.beginPath();
+        ctx.arc(bx + 4, by - 3, 6.5, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    });
+  }
+
+  function drawZoomedPhotoModal(nowSec) {
+    ctx.fillStyle = 'rgba(15, 22, 36, 0.5)';
+    ctx.fillRect(0, 0, VW, VH);
+
+    const bounce = 1 + Math.sin(nowSec * 8) * 0.02;
+    ctx.save();
+    ctx.translate(VW * 0.5, VH * 0.48);
+    ctx.scale(bounce, bounce);
+
+    ctx.fillStyle = '#fffef9';
+    drawRoundRect(ctx, -220, -185, 440, 370, 20);
+    ctx.fill();
+    ctx.strokeStyle = '#e0cfa9';
+    ctx.lineWidth = 6;
+    ctx.stroke();
+
+    ctx.drawImage(zoomedPhoto.img, -192, -160, 384, 296);
+
+    for (let i = 0; i < 3; i++) {
+      ctx.fillStyle = '#ffc93c';
+      ctx.beginPath();
+      ctx.arc(-44 + i * 44, 158, 11, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.restore();
+  }
+
+  // =========================================================
+  // ループ開始
+  // =========================================================
+  function loop(now) {
+    const dt = Math.min(0.05, Math.max(0.001, (now - lastTime) * 0.001));
+    lastTime = now;
+    const nowSec = now * 0.001;
+
+    update(dt, nowSec);
+    render(nowSec);
+    requestAnimationFrame(loop);
+  }
+  requestAnimationFrame(loop);
+})();
+</script>
+</body>
+</html>
