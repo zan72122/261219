@@ -1,0 +1,2997 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+<title>わがままな神さまのおせわ</title>
+<style>
+  * {
+    box-sizing: border-box;
+    margin: 0;
+    padding: 0;
+    -webkit-user-select: none;
+    user-select: none;
+    -webkit-touch-callout: none;
+  }
+  html, body {
+    width: 100%;
+    height: 100%;
+    overflow: hidden;
+    background: #dff4ff;
+    touch-action: none;
+  }
+  canvas {
+    display: block;
+    width: 100vw;
+    height: 100vh;
+    touch-action: none;
+  }
+</style>
+</head>
+<body>
+<canvas id="game"></canvas>
+<script>
+(() => {
+  'use strict';
+
+  const canvas = document.getElementById('game');
+  const ctx = canvas.getContext('2d');
+
+  // 基準論理サイズ（iPad Pro 2020 横画面のアスペクト比に近い 1200x834 でレターボックス余白を極小化）
+  const LW = 1200;
+  const LH = 834;
+  let viewScale = 1;
+  let viewOffsetX = 0;
+  let viewOffsetY = 0;
+  let viewBottomY = LH;
+  let dpr = 1;
+
+  function resize() {
+    dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const ww = window.innerWidth;
+    const wh = window.innerHeight;
+    canvas.width = Math.floor(ww * dpr);
+    canvas.height = Math.floor(wh * dpr);
+    viewScale = Math.min(ww / LW, wh / LH);
+    viewOffsetX = (ww - LW * viewScale) * 0.5;
+    viewOffsetY = (wh - LH * viewScale) * 0.5;
+    viewBottomY = (wh - viewOffsetY) / viewScale;
+  }
+  window.addEventListener('resize', resize);
+  resize();
+
+  function toLogical(clientX, clientY) {
+    return {
+      x: (clientX - viewOffsetX) / viewScale,
+      y: (clientY - viewOffsetY) / viewScale
+    };
+  }
+
+  function roundRectPath(c, x, y, w, h, r) {
+    const rr = Math.min(r, w * 0.5, h * 0.5);
+    c.beginPath();
+    c.moveTo(x + rr, y);
+    c.arcTo(x + w, y, x + w, y + h, rr);
+    c.arcTo(x + w, y + h, x, y + h, rr);
+    c.arcTo(x, y + h, x, y, rr);
+    c.arcTo(x, y, x + w, y, rr);
+    c.closePath();
+  }
+
+  // ============================================================================
+  // WebAudio 優しい効果音シンセサイザー（驚かす大音量なし・音無しでも停止しない）
+  // ============================================================================
+  const Sound = {
+    ctx: null,
+    init() {
+      if (this.ctx) {
+        if (this.ctx.state === 'suspended') {
+          this.ctx.resume().catch(() => {});
+        }
+        return;
+      }
+      try {
+        const AC = window.AudioContext || window.webkitAudioContext;
+        if (AC) {
+          this.ctx = new AC();
+        }
+      } catch (e) {
+        this.ctx = null;
+      }
+    },
+    tone(freq, endFreq, dur, type = 'sine', vol = 0.08, delay = 0) {
+      if (!this.ctx) return;
+      try {
+        const t0 = this.ctx.currentTime + delay;
+        const osc = this.ctx.createOscillator();
+        const gain = this.ctx.createGain();
+        osc.type = type;
+        osc.frequency.setValueAtTime(freq, t0);
+        if (endFreq !== freq) {
+          osc.frequency.exponentialRampToValueAtTime(Math.max(40, endFreq), t0 + dur);
+        }
+        gain.gain.setValueAtTime(0.0001, t0);
+        gain.gain.linearRampToValueAtTime(vol, t0 + Math.min(0.025, dur * 0.3));
+        gain.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
+        osc.connect(gain);
+        gain.connect(this.ctx.destination);
+        osc.start(t0);
+        osc.stop(t0 + dur + 0.02);
+      } catch (e) {}
+    },
+    puff(dur = 0.22, vol = 0.05, filterFreq = 700) {
+      if (!this.ctx) return;
+      try {
+        const t0 = this.ctx.currentTime;
+        const len = Math.floor(this.ctx.sampleRate * dur);
+        const buf = this.ctx.createBuffer(1, len, this.ctx.sampleRate);
+        const data = buf.getChannelData(0);
+        for (let i = 0; i < len; i++) {
+          data[i] = (Math.random() * 2 - 1) * Math.sin((i / len) * Math.PI);
+        }
+        const src = this.ctx.createBufferSource();
+        src.buffer = buf;
+        const filter = this.ctx.createBiquadFilter();
+        filter.type = 'bandpass';
+        filter.frequency.setValueAtTime(filterFreq, t0);
+        const gain = this.ctx.createGain();
+        gain.gain.setValueAtTime(vol, t0);
+        gain.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
+        src.connect(filter);
+        filter.connect(gain);
+        gain.connect(this.ctx.destination);
+        src.start(t0);
+      } catch (e) {}
+    },
+    grab() { this.tone(420, 580, 0.09, 'sine', 0.07); },
+    drop() { this.tone(480, 340, 0.08, 'sine', 0.05); },
+    chew() {
+      this.tone(330, 440, 0.11, 'triangle', 0.07, 0);
+      this.tone(370, 490, 0.11, 'triangle', 0.07, 0.15);
+    },
+    happy() {
+      const notes = [523.25, 659.25, 783.99, 1046.5];
+      notes.forEach((n, i) => this.tone(n, n * 1.02, 0.18, 'sine', 0.07, i * 0.07));
+    },
+    itchy() { this.tone(520, 610, 0.14, 'sine', 0.04); },
+    pinchStop() {
+      this.tone(440, 660, 0.13, 'triangle', 0.07, 0);
+      this.tone(660, 880, 0.18, 'sine', 0.07, 0.09);
+    },
+    sneeze() {
+      this.puff(0.28, 0.07, 650);
+      this.tone(620, 240, 0.28, 'triangle', 0.08, 0.02);
+      this.tone(400, 720, 0.22, 'sine', 0.05, 0.14);
+    },
+    chainPop(idx = 0) {
+      const f = Math.min(1200, 480 + idx * 55);
+      this.tone(f, f * 1.22, 0.1, 'sine', 0.05);
+    },
+    resizeMagic(big = true) {
+      if (big) {
+        this.tone(300, 740, 0.24, 'triangle', 0.07);
+      } else {
+        this.tone(760, 380, 0.2, 'sine', 0.07);
+      }
+    },
+    fastForward() {
+      for (let i = 0; i < 5; i++) {
+        this.tone(500 + i * 95, 560 + i * 95, 0.08, 'sine', 0.045, i * 0.055);
+      }
+    },
+    drip() { this.tone(780, 420, 0.07, 'sine', 0.035); },
+    chime() {
+      this.tone(1174, 1174, 0.28, 'sine', 0.05, 0);
+      this.tone(1567, 1567, 0.32, 'sine', 0.04, 0.06);
+    }
+  };
+
+  // ============================================================================
+  // 時間で変わる5つの段階（1〜2分の短い遊びでも朝→昼→夕方→夜→虹色までしっかり届く速度に改善、
+  // 重力逆転の頻度も落ち着かせて散らからない間隔に調整）
+  // ============================================================================
+  const STAGES = [
+    {
+      // (1) 朝の雲の上（明るい空、朝ごはん）
+      id: 'morning',
+      skyTop: [125, 208, 255],
+      skyMid: [195, 238, 255],
+      skyBot: [255, 246, 224],
+      cloudTint: [255, 255, 255],
+      cloudShade: [222, 240, 252],
+      sneezeInterval: 23.0,
+      sizeInterval: 999,
+      ffInterval: 30,
+      invertDuration: 7.5,
+      foods: ['rice', 'miso', 'onigiri', 'toast', 'apple', 'banana']
+    },
+    {
+      // (2) 昼（太陽が高く、神さまが昼寝から起きて物の大きさを変え始める）
+      id: 'noon',
+      skyTop: [58, 166, 250],
+      skyMid: [148, 218, 255],
+      skyBot: [232, 248, 255],
+      cloudTint: [255, 255, 255],
+      cloudShade: [215, 238, 252],
+      sneezeInterval: 21.0,
+      sizeInterval: 9.5,
+      ffInterval: 26,
+      invertDuration: 8.0,
+      foods: ['shrimp', 'juice', 'pudding', 'toast', 'onigiri', 'grape', 'banana']
+    },
+    {
+      // (3) 夕方（空が鮮やかな橙色、くしゃみが少し増える）
+      id: 'evening',
+      skyTop: [238, 102, 82],
+      skyMid: [255, 162, 88],
+      skyBot: [255, 222, 145],
+      cloudTint: [255, 242, 228],
+      cloudShade: [244, 202, 182],
+      sneezeInterval: 15.0,
+      sizeInterval: 11.5,
+      ffInterval: 25,
+      invertDuration: 8.8,
+      foods: ['cake', 'rice', 'miso', 'shrimp', 'grape', 'apple', 'pudding']
+    },
+    {
+      // (4) 夜の星空（重力逆転が長めに続き、天井＝雲の裏側で夜ごはん）
+      id: 'night',
+      skyTop: [28, 38, 96],
+      skyMid: [54, 68, 142],
+      skyBot: [98, 108, 180],
+      cloudTint: [236, 240, 255],
+      cloudShade: [196, 206, 238],
+      sneezeInterval: 16.5,
+      sizeInterval: 12.0,
+      ffInterval: 26,
+      invertDuration: 12.5,
+      foods: ['pancake', 'melonSoda', 'cake', 'rice', 'miso', 'pudding', 'starCandy']
+    },
+    {
+      // (5) 虹色の祝福タイム（全ごちそう登場、蓄積でさらに賑やか）
+      id: 'rainbow',
+      skyTop: [145, 192, 255],
+      skyMid: [255, 205, 234],
+      skyBot: [255, 245, 196],
+      cloudTint: [255, 253, 250],
+      cloudShade: [236, 224, 242],
+      sneezeInterval: 18.0,
+      sizeInterval: 10.0,
+      ffInterval: 24,
+      invertDuration: 9.5,
+      foods: ['taiyaki', 'pancake', 'melonSoda', 'cake', 'shrimp', 'starCandy', 'pudding', 'juice']
+    }
+  ];
+
+  // ============================================================================
+  // 運べる食べ物 15種類（12種以上）＋崩壊かけら4種
+  // ============================================================================
+  const FOOD_DEFS = {
+    rice:      { r: 34, liquid: null,      crumb: 'crumb_rice',       weight: 0.9 },
+    miso:      { r: 34, liquid: '#c87d4b', crumb: null,               weight: 0.95 },
+    juice:     { r: 32, liquid: '#ff9f2e', crumb: null,               weight: 0.9 },
+    cake:      { r: 36, liquid: null,      crumb: 'crumb_cake',       weight: 0.85 },
+    pudding:   { r: 32, liquid: null,      crumb: null,               weight: 0.85 },
+    onigiri:   { r: 31, liquid: null,      crumb: 'crumb_rice',       weight: 0.8 },
+    toast:     { r: 36, liquid: null,      crumb: null,               weight: 0.85 },
+    shrimp:    { r: 35, liquid: null,      crumb: null,               weight: 0.8 },
+    grape:     { r: 33, liquid: null,      crumb: null,               weight: 0.85 },
+    apple:     { r: 30, liquid: null,      crumb: null,               weight: 0.9 },
+    banana:    { r: 33, liquid: null,      crumb: null,               weight: 0.8 },
+    melonSoda: { r: 34, liquid: '#3cd693', crumb: null,               weight: 0.95 },
+    pancake:   { r: 38, liquid: null,      crumb: 'crumb_pancake',    weight: 0.95 },
+    taiyaki:   { r: 35, liquid: null,      crumb: null,               weight: 0.85 },
+    starCandy: { r: 29, liquid: null,      crumb: null,               weight: 0.7 },
+    // 崩壊後に生まれる食べられるかけら
+    crumb_rice:       { r: 17, liquid: null, crumb: null, weight: 0.5, isCrumb: true },
+    crumb_strawberry: { r: 17, liquid: null, crumb: null, weight: 0.5, isCrumb: true },
+    crumb_sponge:     { r: 20, liquid: null, crumb: null, weight: 0.55, isCrumb: true },
+    crumb_pancake:    { r: 24, liquid: null, crumb: null, weight: 0.6, isCrumb: true }
+  };
+  const ALL_MAIN_FOODS = [
+    'rice', 'miso', 'juice', 'cake', 'pudding',
+    'onigiri', 'toast', 'shrimp', 'grape', 'apple',
+    'banana', 'melonSoda', 'pancake', 'taiyaki', 'starCandy'
+  ];
+
+  // ============================================================================
+  // レイアウト定数と天井の整列スロット（上部に間隔をあけて1つずつ絵がはっきり読める設計）
+  // ============================================================================
+  const FLOOR_Y = 696;
+  const CEIL_Y = 82;
+  const RIBBON_H = 74;
+
+  // 天井に貼りつく痕跡山用の整列スロット（重ならず一列に間隔をあけて並ぶ13枠）
+  const TRACE_SLOT_XS = [];
+  for (let i = 0; i < 13; i++) {
+    TRACE_SLOT_XS.push(96 + i * 84);
+  }
+
+  // 重力逆転中にリアルタイムの食べ物・置物が天井に貼りつく整列スロット（痕跡のすぐ下に重ならず12枠で整列）
+  const ACTIVE_CEIL_XS = [];
+  for (let i = 0; i < 12; i++) {
+    ACTIVE_CEIL_XS.push(110 + i * 89);
+  }
+
+  const world = {
+    time: 0,
+    stageIdx: 0,
+    stageProgress: 0,
+    stageTimer: 0,
+    skyColorTop: [...STAGES[0].skyTop],
+    skyColorMid: [...STAGES[0].skyMid],
+    skyColorBot: [...STAGES[0].skyBot],
+    cloudTint: [...STAGES[0].cloudTint],
+    cloudShade: [...STAGES[0].cloudShade],
+    gravityDir: 1,
+    invertTimer: 0,
+    fastForwardTimer: 0,
+    careCount: 0,
+    idleTime: 0,
+    showTutorialHand: true,
+    nextId: 1,
+    traceSlotCursor: 0
+  };
+
+  // 溜まるもの (A): 神さまが喜んだ顔の絵コレクション（最初から1枚にっこり顔が入っていて、下帯の意味が一目で分かる＆世話するたびに大きな絵で増えていく）
+  const faceCollection = [
+    { style: 0, pop: 1.0 }
+  ];
+  const flyingFaces = [];
+
+  // 溜まるもの (B): 天井（画面上部）に整列して貼りついたごはんや物の山（13スロットで重ならず絵が読める）
+  const ceilingPile = new Array(TRACE_SLOT_XS.length).fill(null);
+
+  // 雲に染み広がった液体の痕跡
+  const cloudStains = [];
+  const liquidDrops = [];
+
+  // キラキラ・連鎖リング
+  const particles = [];
+  const chainRings = [];
+
+  // ============================================================================
+  // 神さま（画面の半分以上を占める大きさ＋逆さ時も天井の食べ物レーンと重ならない位置設計）
+  // ============================================================================
+  const god = {
+    baseX: 640,
+    baseY: 432,
+    x: 640,
+    y: 432,
+    rot: 0,
+    targetRot: 0,
+    expr: 'normal',
+    exprTimer: 0,
+    chewPhase: 0,
+    blinkTimer: 2.4,
+    blinkDur: 0,
+    noseScale: 1,
+    itchyProgress: 0,
+    pinchHold: 0,
+    isPinching: false,
+    sneezeCooldown: 14.0,
+    sizeCooldown: 11.0,
+    ffCooldown: 24.0,
+    noonNapped: false,
+    lookX: 0,
+    lookY: 0,
+    handWave: 0,
+    mouthOpen: 0,
+    getFaceCenter() {
+      const c = Math.cos(this.rot);
+      const s = Math.sin(this.rot);
+      const oy = -42;
+      return { x: this.x - oy * s, y: this.y + oy * c };
+    },
+    getNosePos() {
+      const fc = this.getFaceCenter();
+      const c = Math.cos(this.rot);
+      const s = Math.sin(this.rot);
+      const ny = 8;
+      return { x: fc.x - ny * s, y: fc.y + ny * c, r: 42 * this.noseScale };
+    },
+    getMouthPos() {
+      const fc = this.getFaceCenter();
+      const c = Math.cos(this.rot);
+      const s = Math.sin(this.rot);
+      const my = 66;
+      return { x: fc.x - my * s, y: fc.y + my * c, r: 62 };
+    }
+  };
+
+  // ============================================================================
+  // 雲の上の飾り 28個以上（背景雲・前景雲・花・蝶・星）
+  // ============================================================================
+  const bgClouds = [];
+  for (let i = 0; i < 8; i++) {
+    bgClouds.push({
+      x: i * 175 + Math.random() * 60,
+      y: 165 + (i % 4) * 95 + Math.random() * 26,
+      scale: 0.72 + (i % 3) * 0.25,
+      speed: 12 + (i % 4) * 6
+    });
+  }
+  const fgClouds = [];
+  for (let i = 0; i < 5; i++) {
+    fgClouds.push({
+      x: i * 260 + 50,
+      y: FLOOR_Y + 38 + (i % 2) * 14,
+      scale: 0.85 + (i % 3) * 0.16,
+      speed: 16 + i * 3
+    });
+  }
+  const cloudFlowers = [];
+  const flowerColors = ['#ff8fb1', '#ffb86b', '#ffd966', '#b59cff', '#7fd8be', '#ff9cee', '#8cc8ff', '#ffa69e'];
+  for (let i = 0; i < 8; i++) {
+    cloudFlowers.push({
+      x: 115 + i * 142 + (i % 2) * 18,
+      y: FLOOR_Y + 8 + (i % 3) * 6,
+      color: flowerColors[i % flowerColors.length],
+      phase: i * 0.9,
+      size: 14 + (i % 3) * 3
+    });
+  }
+  const butterflies = [];
+  for (let i = 0; i < 3; i++) {
+    butterflies.push({
+      x: 220 + i * 360,
+      y: 290 + i * 70,
+      vx: 28 + i * 8,
+      phase: i * 2.1,
+      color: ['#ffe066', '#ff9ed2', '#9be7ff'][i]
+    });
+  }
+  const stars = [];
+  for (let i = 0; i < 24; i++) {
+    stars.push({
+      x: 45 + ((i * 137) % 1110),
+      y: 115 + ((i * 89) % 390),
+      r: 2.3 + (i % 4) * 1.1,
+      phase: i * 0.7
+    });
+  }
+
+  // ============================================================================
+  // 雲の上の家具・置物 12個（10個以上）
+  // ============================================================================
+  const furnitures = [
+    { id: 'table',     kind: 'table',     x: 465, y: FLOOR_Y - 26, vx: 0, vy: 0, r: 88, scale: 1, targetScale: 1, rot: 0, fixed: true,  light: false },
+    { id: 'plate',     kind: 'plate',     x: 520, y: FLOOR_Y - 72, vx: 0, vy: 0, r: 46, scale: 1, targetScale: 1, rot: 0, fixed: false, light: true,  homeX: 520, homeY: FLOOR_Y - 72 },
+    { id: 'zabuton',   kind: 'zabuton',   x: 270, y: FLOOR_Y - 16, vx: 0, vy: 0, r: 40, scale: 1, targetScale: 1, rot: 0, fixed: false, light: true },
+    { id: 'pillow',    kind: 'pillow',    x: 845, y: FLOOR_Y - 20, vx: 0, vy: 0, r: 36, scale: 1, targetScale: 1, rot: 0, fixed: false, light: true },
+    { id: 'hourglass', kind: 'hourglass', x: 925, y: FLOOR_Y - 30, vx: 0, vy: 0, r: 28, scale: 1, targetScale: 1, rot: 0, fixed: false, light: true },
+    { id: 'teapot',    kind: 'teapot',    x: 385, y: FLOOR_Y - 74, vx: 0, vy: 0, r: 28, scale: 1, targetScale: 1, rot: 0, fixed: false, light: true, liquid: '#8ccf68' },
+    { id: 'vase',      kind: 'vase',      x: 995, y: FLOOR_Y - 32, vx: 0, vy: 0, r: 27, scale: 1, targetScale: 1, rot: 0, fixed: false, light: true },
+    { id: 'maneki',    kind: 'maneki',    x: 775, y: FLOOR_Y - 32, vx: 0, vy: 0, r: 29, scale: 1, targetScale: 1, rot: 0, fixed: false, light: true },
+    { id: 'windchime', kind: 'windchime', x: 1055,y: FLOOR_Y - 48, vx: 0, vy: 0, r: 32, scale: 1, targetScale: 1, rot: 0, fixed: false, light: true, ringPhase: 0 },
+    { id: 'mallet',    kind: 'mallet',    x: 205, y: FLOOR_Y - 22, vx: 0, vy: 0, r: 29, scale: 1, targetScale: 1, rot: 0, fixed: false, light: true },
+    { id: 'blocks',    kind: 'blocks',    x: 145, y: FLOOR_Y - 28, vx: 0, vy: 0, r: 30, scale: 1, targetScale: 1, rot: 0, fixed: false, light: true },
+    { id: 'lantern',   kind: 'lantern',   x: 1110,y: FLOOR_Y - 34, vx: 0, vy: 0, r: 28, scale: 1, targetScale: 1, rot: 0, fixed: false, light: true }
+  ];
+  furnitures.forEach(f => {
+    f.stuckCeiling = false;
+    f.ceilSlot = -1;
+    f.dragId = null;
+    f.wobble = Math.random() * 6.28;
+  });
+
+  // ============================================================================
+  // 食べ物リストと生成・天井スロット割り当てヘルパー
+  // ============================================================================
+  const foods = [];
+
+  function createFood(type, x, y, extra = {}) {
+    const def = FOOD_DEFS[type];
+    const item = {
+      uid: world.nextId++,
+      isFood: true,
+      type,
+      x,
+      y,
+      vx: extra.vx || 0,
+      vy: extra.vy || 0,
+      r: def.r,
+      scale: extra.scale || 1,
+      targetScale: extra.targetScale || extra.scale || 1,
+      rot: extra.rot || 0,
+      vrot: extra.vrot || 0,
+      liquidLevel: def.liquid ? 1.0 : 0,
+      liquidColor: def.liquid,
+      crumbType: def.crumb,
+      isCrumb: !!def.isCrumb,
+      stuckCeiling: false,
+      ceilSlot: -1,
+      dragId: null,
+      wobble: Math.random() * Math.PI * 2,
+      dripCooldown: 0,
+      spawnPop: 0.01
+    };
+    foods.push(item);
+    return item;
+  }
+
+  // 重力逆転時に天井へ貼りつく物体がごちゃごちゃ重ならないよう、空いている整列スロットを割り当てる
+  function assignActiveCeilingSlot(obj) {
+    const used = new Set();
+    foods.forEach(f => {
+      if (f !== obj && f.stuckCeiling && f.ceilSlot >= 0) used.add(f.ceilSlot);
+    });
+    furnitures.forEach(fu => {
+      if (fu !== obj && fu.stuckCeiling && fu.ceilSlot >= 0) used.add(fu.ceilSlot);
+    });
+
+    let bestSlot = -1;
+    let bestDist = Infinity;
+    for (let s = 0; s < ACTIVE_CEIL_XS.length; s++) {
+      if (used.has(s)) continue;
+      const d = Math.abs(obj.x - ACTIVE_CEIL_XS[s]);
+      if (d < bestDist) {
+        bestDist = d;
+        bestSlot = s;
+      }
+    }
+    // すべて埋まっている場合のみ一番近い枠を使う（基本的には12枠あるので重ならない）
+    if (bestSlot === -1) {
+      bestSlot = Math.max(0, Math.min(ACTIVE_CEIL_XS.length - 1, Math.round((obj.x - 110) / 89)));
+    }
+    obj.ceilSlot = bestSlot;
+    return ACTIVE_CEIL_XS[bestSlot];
+  }
+
+  function pickFoodTypeForCurrentState() {
+    const st = STAGES[world.stageIdx];
+    const pool = [...st.foods];
+    const bonusCount = faceCollection.length;
+    if (bonusCount >= 3) pool.push('pudding', 'cake');
+    if (bonusCount >= 5) pool.push('melonSoda', 'pancake');
+    if (bonusCount >= 7) pool.push('taiyaki', 'starCandy');
+    if (bonusCount >= 10) pool.push(...ALL_MAIN_FOODS);
+    return pool[Math.floor(Math.random() * pool.length)];
+  }
+
+  function spawnInitialSpread() {
+    const starters = ['rice', 'miso', 'onigiri', 'toast', 'juice', 'cake', 'apple'];
+    const spots = [325, 415, 468, 575, 655, 720, 235];
+    starters.forEach((t, i) => {
+      const y = (spots[i] > 360 && spots[i] < 570) ? FLOOR_Y - 78 : FLOOR_Y - 30;
+      createFood(t, spots[i], y);
+    });
+  }
+  spawnInitialSpread();
+
+  // ============================================================================
+  // エフェクト・液体・崩壊・整列した天井の山・笑顔コレクション追加ロジック
+  // ============================================================================
+  function addSparkles(x, y, color = '#fff275', count = 10, speed = 130) {
+    for (let i = 0; i < count; i++) {
+      const ang = (Math.PI * 2 * i) / count + Math.random() * 0.4;
+      const spd = speed * (0.45 + Math.random() * 0.75);
+      particles.push({
+        x,
+        y,
+        vx: Math.cos(ang) * spd,
+        vy: Math.sin(ang) * spd,
+        r: 4 + Math.random() * 5,
+        color,
+        life: 0.55 + Math.random() * 0.35,
+        maxLife: 0.9,
+        star: i % 2 === 0
+      });
+    }
+  }
+
+  function addChainRing(x, y, color = '#7be0ff', maxR = 120) {
+    chainRings.push({ x, y, r: 12, maxR, color, alpha: 0.9 });
+  }
+
+  function emitLiquidDrop(item, intensity = 1) {
+    const color = item.liquidColor || item.liquid;
+    if (!color) return;
+    if (item.isFood && item.liquidLevel <= 0.12) return;
+    if (item.isFood) {
+      item.liquidLevel = Math.max(0.12, item.liquidLevel - 0.045 * intensity);
+    }
+    const count = Math.min(4, Math.ceil(intensity * 2));
+    for (let i = 0; i < count; i++) {
+      liquidDrops.push({
+        x: item.x + (Math.random() - 0.5) * 24 * item.scale,
+        y: item.y - 10 * item.scale * world.gravityDir,
+        vx: item.vx * 0.3 + (Math.random() - 0.5) * 90,
+        vy: item.vy * 0.2 - 40 * world.gravityDir + (Math.random() - 0.5) * 50,
+        r: (4.5 + Math.random() * 3.5) * Math.min(1.5, item.scale),
+        color
+      });
+    }
+    Sound.drip();
+  }
+
+  function addCloudStain(x, y, onCeiling, color, radius) {
+    for (let i = cloudStains.length - 1; i >= Math.max(0, cloudStains.length - 18); i--) {
+      const s = cloudStains[i];
+      if (s.onCeiling === onCeiling && s.color === color && Math.abs(s.x - x) < 22) {
+        s.rx = Math.min(68, s.rx + radius * 0.45);
+        s.ry = Math.min(22, s.ry + radius * 0.15);
+        s.alpha = Math.min(0.62, s.alpha + 0.12);
+        return;
+      }
+    }
+    cloudStains.push({
+      x: Math.max(60, Math.min(LW - 60, x)),
+      y: onCeiling ? CEIL_Y - 12 + (Math.random() * 12) : FLOOR_Y + 8 + (Math.random() * 16),
+      rx: radius * (1.2 + Math.random() * 0.5),
+      ry: radius * (0.42 + Math.random() * 0.18),
+      color,
+      onCeiling,
+      alpha: 0.48
+    });
+    if (cloudStains.length > 85) {
+      cloudStains.shift();
+    }
+  }
+
+  function crumbleFood(item) {
+    if (!item.isFood || !item.crumbType || item.isCrumb) return false;
+    const idx = foods.indexOf(item);
+    if (idx === -1) return false;
+
+    const cx = item.x;
+    const cy = item.y;
+    const sc = Math.max(0.85, Math.min(1.3, item.scale));
+
+    if (item.crumbType === 'crumb_cake') {
+      createFood('crumb_strawberry', cx - 14, cy - 8, { vx: -75, vy: 40 * world.gravityDir, scale: sc });
+      createFood('crumb_sponge', cx + 14, cy + 4, { vx: 65, vy: 25 * world.gravityDir, scale: sc });
+    } else if (item.crumbType === 'crumb_pancake') {
+      for (let i = 0; i < 2; i++) {
+        createFood('crumb_pancake', cx + (i === 0 ? -16 : 16), cy + i * 6, {
+          vx: (i === 0 ? -75 : 75),
+          vy: (30 + i * 25) * world.gravityDir,
+          scale: sc
+        });
+      }
+    } else if (item.crumbType === 'crumb_rice') {
+      for (let i = 0; i < 2; i++) {
+        createFood('crumb_rice', cx + (i === 0 ? -14 : 14), cy, {
+          vx: (i === 0 ? -65 : 65),
+          vy: (25 + i * 20) * world.gravityDir,
+          scale: sc
+        });
+      }
+    }
+
+    addSparkles(cx, cy, '#fff8d6', 7, 90);
+    foods.splice(idx, 1);
+    return true;
+  }
+
+  // 溜まるもの(B): 天井（画面上部）に整列スロットで1つずつ絵がはっきり読めるように貼りつき痕跡を残す
+  function addCeilingTrace(item) {
+    if (item.isCrumb) return; // 小さなかけらは痕跡枠を埋めず、はっきり分かる食べ物や置物だけを綺麗に並べる
+
+    // すでに同じ種別が隣り合いすぎないよう、近い空き枠を優先して配置
+    let targetIdx = -1;
+    let bestDist = Infinity;
+    for (let i = 0; i < TRACE_SLOT_XS.length; i++) {
+      if (ceilingPile[i] === null) {
+        const d = Math.abs(TRACE_SLOT_XS[i] - item.x);
+        if (d < bestDist) {
+          bestDist = d;
+          targetIdx = i;
+        }
+      }
+    }
+    if (targetIdx === -1) {
+      targetIdx = world.traceSlotCursor % TRACE_SLOT_XS.length;
+      world.traceSlotCursor++;
+    }
+
+    ceilingPile[targetIdx] = {
+      isFood: !!item.isFood,
+      type: item.isFood ? item.type : item.kind,
+      x: TRACE_SLOT_XS[targetIdx],
+      y: 38,
+      rot: Math.PI + (targetIdx % 2 === 0 ? 0.12 : -0.12),
+      scale: 0.86,
+      pop: 1.25
+    };
+  }
+
+  function countCeilingTraces() {
+    let c = 0;
+    for (let i = 0; i < ceilingPile.length; i++) {
+      if (ceilingPile[i] !== null) c++;
+    }
+    return c;
+  }
+
+  // 世話成功時の進行＆喜び顔コレクション追加
+  // 修正（足りない層）：2回お世話するごとにすぐ次の段階へ進む！（6回お世話＝1分前後で朝→昼→夕方→夜へしっかり到達）
+  function rewardCare(sourceX, sourceY, variantHint = -1) {
+    world.careCount++;
+    god.expr = 'happy';
+    god.exprTimer = 1.6;
+    Sound.happy();
+    addSparkles(sourceX, sourceY, '#ffe066', 14, 160);
+
+    const styleIdx = variantHint >= 0 ? variantHint : (faceCollection.length % 8);
+    flyingFaces.push({
+      x: god.x,
+      y: god.y - 40,
+      style: styleIdx,
+      t: 0
+    });
+
+    world.stageProgress++;
+    if (world.stageProgress >= 2) {
+      advanceStage();
+    }
+  }
+
+  function advanceStage() {
+    world.stageProgress = 0;
+    world.stageTimer = 0;
+    world.stageIdx = (world.stageIdx + 1) % STAGES.length;
+    if (STAGES[world.stageIdx].id === 'noon') {
+      god.noonNapped = false;
+    }
+    addSparkles(LW * 0.5, 160, '#fff3a1', 16, 180);
+    if (foods.filter(f => !f.isCrumb).length < 9) {
+      const newType = pickFoodTypeForCurrentState();
+      createFood(newType, 260 + Math.random() * 440, world.gravityDir === 1 ? FLOOR_Y - 120 : CEIL_Y + 130);
+    }
+  }
+
+  // ============================================================================
+  // 神さまの気まぐれアクション（重力逆転の頻度と巻き込み個数を整理し、天井で1つずつ読める連鎖）
+  // ============================================================================
+  function triggerSneeze() {
+    god.expr = 'sneeze';
+    god.exprTimer = 1.15;
+    god.noseScale = 1.0;
+    god.itchyProgress = 0;
+    god.isPinching = false;
+    god.pinchHold = 0;
+    Sound.sneeze();
+
+    const mouth = god.getMouthPos();
+    addChainRing(mouth.x, mouth.y, '#ffffff', 340);
+    addSparkles(mouth.x, mouth.y, '#b8f2ff', 18, 260);
+
+    world.gravityDir = -1;
+    const baseDur = STAGES[world.stageIdx].invertDuration;
+    world.invertTimer = baseDur + Math.min(2.5, faceCollection.length * 0.15);
+    god.targetRot = Math.PI;
+
+    // すでに天井に痕跡が溜まっている場合、星キャンディなどが1つポロッと湧く蓄積連動
+    if (countCeilingTraces() >= 3 && foods.length < 11) {
+      createFood(faceCollection.length >= 5 ? 'starCandy' : 'pudding', 320 + Math.random() * 420, CEIL_Y + 120, {
+        vx: (Math.random() - 0.5) * 90,
+        vy: 50
+      });
+    }
+
+    // 連鎖吸引：画面全部の物を一気にぐちゃぐちゃに吸い上げるのではなく、
+    // 神さまに近い食べ物と軽い置物（最大7〜8個）が順番に気持ちよく連鎖して整列スロットへ貼りつく！
+    const foodTargets = [...foods].sort(
+      (a, b) => Math.hypot(a.x - mouth.x, a.y - mouth.y) - Math.hypot(b.x - mouth.x, b.y - mouth.y)
+    ).slice(0, 6);
+    const furnTargets = furnitures
+      .filter(f => !f.fixed && f.light)
+      .sort((a, b) => Math.hypot(a.x - mouth.x, a.y - mouth.y) - Math.hypot(b.x - mouth.x, b.y - mouth.y))
+      .slice(0, 2);
+
+    const targets = [...foodTargets, ...furnTargets];
+
+    targets.forEach((obj, idx) => {
+      const delayMs = idx * 80;
+      setTimeout(() => {
+        if (!obj) return;
+        obj.stuckCeiling = false;
+        obj.ceilSlot = -1;
+        obj.vy = -(220 + Math.random() * 120);
+        obj.vx += (Math.random() - 0.5) * 80;
+        addChainRing(obj.x, obj.y, '#9be7ff', 76);
+        Sound.chainPop(idx);
+        if (obj.liquidColor || obj.liquid) {
+          emitLiquidDrop(obj, 1.2);
+        }
+      }, delayMs);
+    });
+  }
+
+  function triggerSizeMischief() {
+    const candidates = [
+      ...foods.filter(f => !f.isCrumb && f.dragId === null),
+      ...furnitures.filter(f => !f.fixed && f.dragId === null)
+    ];
+    if (candidates.length === 0) return;
+
+    god.expr = 'mischief';
+    god.exprTimer = 1.25;
+    Sound.resizeMagic(true);
+
+    const primary = candidates[Math.floor(Math.random() * candidates.length)];
+    const makeHuge = primary.targetScale < 1.65;
+    primary.targetScale = makeHuge ? (1.92 + Math.random() * 0.3) : 0.68;
+    primary.vy -= 110 * world.gravityDir;
+    addChainRing(primary.x, primary.y, '#ffb3ec', 135);
+    addSparkles(primary.x, primary.y, '#ff9eea', 12, 140);
+
+    const mallet = furnitures.find(f => f.kind === 'mallet');
+    if (mallet) {
+      mallet.vy -= 80 * world.gravityDir;
+      addChainRing(mallet.x, mallet.y, '#ffe066', 75);
+    }
+
+    // 隣の物もつられて少し大きさが変わる連鎖
+    const neighbors = candidates
+      .filter(o => o !== primary && Math.hypot(o.x - primary.x, o.y - primary.y) < 230)
+      .slice(0, 3);
+
+    neighbors.forEach((nb, i) => {
+      setTimeout(() => {
+        nb.targetScale = makeHuge
+          ? Math.min(2.05, nb.targetScale * (1.34 + Math.random() * 0.16))
+          : Math.max(0.68, nb.targetScale * 0.78);
+        nb.vy -= 75 * world.gravityDir;
+        addChainRing(nb.x, nb.y, '#ffd1f7', 95);
+        Sound.chainPop(i + 2);
+      }, 140 * (i + 1));
+    });
+  }
+
+  function triggerFastForward() {
+    god.expr = 'mischief';
+    god.exprTimer = 1.3;
+    world.fastForwardTimer = 2.4;
+    Sound.fastForward();
+
+    const hg = furnitures.find(f => f.kind === 'hourglass');
+    if (hg) {
+      hg.vy -= 95 * world.gravityDir;
+      addChainRing(hg.x, hg.y, '#ffe066', 95);
+    }
+
+    foods.forEach(f => {
+      if (f.dragId === null && !f.stuckCeiling) {
+        f.vy -= (60 + Math.random() * 70) * world.gravityDir;
+        f.vx += (Math.random() - 0.5) * 80;
+      }
+    });
+    if (foods.filter(f => !f.isCrumb).length < 9) {
+      createFood(pickFoodTypeForCurrentState(), 250 + Math.random() * 520, world.gravityDir === 1 ? FLOOR_Y - 160 : CEIL_Y + 150);
+    }
+    world.stageTimer += 7;
+  }
+
+  // ============================================================================
+  // タップ＆ドラッグ入力（マルチタッチ安全な Pointer Events）
+  // ============================================================================
+  const activePointers = new Map();
+
+  function onPointerDown(e) {
+    e.preventDefault();
+    Sound.init();
+    world.idleTime = 0;
+    world.showTutorialHand = false;
+
+    const pt = toLogical(e.clientX, e.clientY);
+
+    // 1. 神さまの鼻タッチ判定
+    const nose = god.getNosePos();
+    const noseDist = Math.hypot(pt.x - nose.x, pt.y - nose.y);
+    if (noseDist <= nose.r + 28) {
+      activePointers.set(e.pointerId, { mode: 'nose', x: pt.x, y: pt.y });
+      if (god.expr === 'itchy') {
+        god.isPinching = true;
+        god.pinchHold += 0.48;
+        Sound.grab();
+        addSparkles(nose.x, nose.y, '#ffb3c6', 6, 80);
+        if (god.pinchHold >= 0.45) {
+          stopSneezeSuccess(nose.x, nose.y);
+        }
+      } else {
+        god.noseScale = 1.25;
+        god.expr = 'pinched';
+        god.exprTimer = 0.65;
+        Sound.grab();
+      }
+      return;
+    }
+
+    // 2. 食べ物のドラッグ判定
+    let bestObj = null;
+    let bestDist = Infinity;
+    for (let i = foods.length - 1; i >= 0; i--) {
+      const f = foods[i];
+      if (f.dragId !== null) continue;
+      const hitR = f.r * f.scale + 24;
+      const d = Math.hypot(pt.x - f.x, pt.y - f.y);
+      if (d <= hitR && d < bestDist) {
+        bestDist = d;
+        bestObj = f;
+      }
+    }
+
+    // 3. 軽い家具・置物のドラッグ判定
+    if (!bestObj) {
+      for (let i = furnitures.length - 1; i >= 0; i--) {
+        const f = furnitures[i];
+        if (f.fixed || f.dragId !== null) continue;
+        const hitR = f.r * f.scale + 20;
+        const d = Math.hypot(pt.x - f.x, pt.y - f.y);
+        if (d <= hitR && d < bestDist) {
+          bestDist = d;
+          bestObj = f;
+        }
+      }
+    }
+
+    if (bestObj) {
+      bestObj.dragId = e.pointerId;
+      bestObj.stuckCeiling = false;
+      bestObj.ceilSlot = -1;
+      bestObj.vx = 0;
+      bestObj.vy = 0;
+      if (bestObj.kind === 'windchime') {
+        bestObj.ringPhase = 1.0;
+        Sound.chime();
+      } else {
+        Sound.grab();
+      }
+      activePointers.set(e.pointerId, {
+        mode: 'drag',
+        obj: bestObj,
+        lastX: pt.x,
+        lastY: pt.y
+      });
+      return;
+    }
+
+    // 4. 天井に整列した痕跡山をタップするとポロッと剥がしてまた食べさせられる
+    for (let i = 0; i < ceilingPile.length; i++) {
+      const cp = ceilingPile[i];
+      if (!cp) continue;
+      if (Math.hypot(pt.x - cp.x, pt.y - cp.y) < 40) {
+        if (cp.isFood && FOOD_DEFS[cp.type]) {
+          const spawned = createFood(cp.type, cp.x, cp.y + 24, { scale: 1.0 });
+          spawned.dragId = e.pointerId;
+          ceilingPile[i] = null;
+          Sound.grab();
+          activePointers.set(e.pointerId, {
+            mode: 'drag',
+            obj: spawned,
+            lastX: pt.x,
+            lastY: pt.y
+          });
+        }
+        return;
+      }
+    }
+  }
+
+  function onPointerMove(e) {
+    const rec = activePointers.get(e.pointerId);
+    if (!rec) return;
+    e.preventDefault();
+    world.idleTime = 0;
+    const pt = toLogical(e.clientX, e.clientY);
+
+    if (rec.mode === 'nose') {
+      rec.x = pt.x;
+      rec.y = pt.y;
+      return;
+    }
+
+    if (rec.mode === 'drag' && rec.obj) {
+      const obj = rec.obj;
+      const dx = pt.x - rec.lastX;
+      const dy = pt.y - rec.lastY;
+      obj.vx = dx * 24;
+      obj.vy = dy * 24;
+      const maxDragY = Math.min(LH, viewBottomY) - RIBBON_H - 22;
+      obj.x = Math.max(36, Math.min(LW - 36, pt.x));
+      obj.y = Math.max(42, Math.min(maxDragY, pt.y));
+      obj.rot = Math.max(-0.55, Math.min(0.55, dx * 0.025));
+
+      const spd = Math.hypot(dx, dy);
+      if ((obj.liquidColor || obj.liquid) && spd > 18 && obj.dripCooldown <= 0) {
+        emitLiquidDrop(obj, Math.min(1.6, spd / 22));
+        obj.dripCooldown = 0.14;
+      }
+
+      // 大きくなりすぎた物を左右の雲の端へ寄せると元のサイズに戻る
+      if (Math.abs(obj.targetScale - 1.0) > 0.18 && (obj.x < 108 || obj.x > LW - 108)) {
+        obj.targetScale = 1.0;
+        Sound.resizeMagic(false);
+        addChainRing(obj.x, obj.y, '#80ffdb', 85);
+        addSparkles(obj.x, obj.y, '#a8ffea', 10, 120);
+      }
+
+      rec.lastX = pt.x;
+      rec.lastY = pt.y;
+    }
+  }
+
+  function onPointerUp(e) {
+    const rec = activePointers.get(e.pointerId);
+    if (!rec) return;
+    if (rec.mode === 'nose') {
+      god.isPinching = false;
+    } else if (rec.mode === 'drag' && rec.obj) {
+      rec.obj.dragId = null;
+      rec.obj.rot *= 0.4;
+      Sound.drop();
+    }
+    activePointers.delete(e.pointerId);
+  }
+
+  function stopSneezeSuccess(nx, ny) {
+    god.isPinching = false;
+    god.pinchHold = 0;
+    god.itchyProgress = 0;
+    god.noseScale = 1.15;
+    god.expr = 'pinched';
+    god.exprTimer = 1.2;
+    god.sneezeCooldown = STAGES[world.stageIdx].sneezeInterval * 0.9;
+    Sound.pinchStop();
+    addChainRing(nx, ny, '#ffacc7', 110);
+    rewardCare(nx, ny, 3);
+  }
+
+  canvas.addEventListener('pointerdown', onPointerDown, { passive: false });
+  window.addEventListener('pointermove', onPointerMove, { passive: false });
+  window.addEventListener('pointerup', onPointerUp, { passive: false });
+  window.addEventListener('pointercancel', onPointerUp, { passive: false });
+
+  // ============================================================================
+  // メイン更新ループ（短い遊びでも朝→昼→夕方→夜へ進み、放置中は重力逆転をさらに穏やかに抑制）
+  // ============================================================================
+  function lerp(a, b, t) { return a + (b - a) * t; }
+
+  function update(rawDt) {
+    const dt = Math.min(0.05, rawDt);
+    const timeMult = world.fastForwardTimer > 0 ? 4.0 : 1.0;
+    const effDt = dt * timeMult;
+
+    world.time += effDt;
+    world.idleTime += dt;
+    if (world.fastForwardTimer > 0) {
+      world.fastForwardTimer = Math.max(0, world.fastForwardTimer - dt);
+    }
+
+    // 足りない層の修正：時間経過だけでも約18秒ごとに段階が進み、お世話（2回ごと）と合わせれば1分〜1分半で夕方・夜の星空まで確実に届く！
+    world.stageTimer += effDt;
+    if (world.stageTimer >= 18) {
+      advanceStage();
+    }
+
+    // 空と雲の色を素早く滑らかに補間
+    const st = STAGES[world.stageIdx];
+    const colorSpeed = Math.min(1, effDt * 1.8);
+    for (let c = 0; c < 3; c++) {
+      world.skyColorTop[c] = lerp(world.skyColorTop[c], st.skyTop[c], colorSpeed);
+      world.skyColorMid[c] = lerp(world.skyColorMid[c], st.skyMid[c], colorSpeed);
+      world.skyColorBot[c] = lerp(world.skyColorBot[c], st.skyBot[c], colorSpeed);
+      world.cloudTint[c]   = lerp(world.cloudTint[c],   st.cloudTint[c], colorSpeed);
+      world.cloudShade[c]  = lerp(world.cloudShade[c],  st.cloudShade[c], colorSpeed);
+    }
+
+    // 重力逆転タイマー更新
+    if (world.gravityDir === -1) {
+      world.invertTimer -= dt;
+      if (world.invertTimer <= 0) {
+        world.gravityDir = 1;
+        god.targetRot = 0;
+        // 重力が戻るとき、天井の整列痕跡（ceilingPile）はそのまま上部に綺麗に残り、
+        // 動ける食べ物や置物は床のちゃぶ台周りへすっきり降りてくるので上部にゴミが溜まらない！
+        foods.forEach(f => {
+          if (f.stuckCeiling && f.dragId === null) {
+            f.stuckCeiling = false;
+            f.ceilSlot = -1;
+            f.vy = 45 + Math.random() * 55;
+          }
+        });
+        furnitures.forEach(fu => {
+          if (fu.stuckCeiling && fu.dragId === null) {
+            fu.stuckCeiling = false;
+            fu.ceilSlot = -1;
+            fu.vy = 50;
+          }
+        });
+      }
+    }
+
+    // 背景雲・前景雲・蝶々の常時アニメーション（30秒以上放置でも常に豊かに動く）
+    bgClouds.forEach(c => {
+      c.x += c.speed * effDt;
+      if (c.x > LW + 180) c.x = -180;
+    });
+    fgClouds.forEach(c => {
+      c.x += c.speed * 0.6 * effDt;
+      if (c.x > LW + 220) c.x = -220;
+    });
+    butterflies.forEach(b => {
+      b.x += b.vx * effDt;
+      b.y += Math.sin(world.time * 3.2 + b.phase) * 26 * effDt;
+      if (b.x > LW + 60) b.x = -60;
+    });
+
+    // 欠陥3の修正：逆さになった神さまを y=416（画面中央寄り）に配置し、天井の整列アイテム帯（y=38〜125）と重ならないように分離！
+    const targetGodY = world.gravityDir === -1 ? 416 : god.baseY;
+    god.y = lerp(god.y, targetGodY + Math.sin(world.time * 1.8) * 9, Math.min(1, dt * 4));
+    god.x = god.baseX + Math.cos(world.time * 1.1) * 6;
+    god.rot = lerp(god.rot, god.targetRot, Math.min(1, dt * 4.5));
+    god.noseScale = lerp(god.noseScale, 1.0, Math.min(1, dt * 6));
+    god.handWave += effDt * 2.3;
+
+    // 瞬き
+    god.blinkTimer -= dt;
+    if (god.blinkTimer <= 0) {
+      god.blinkDur = 0.16;
+      god.blinkTimer = 2.4 + Math.random() * 2.8;
+    }
+    if (god.blinkDur > 0) god.blinkDur -= dt;
+
+    // 目線追従
+    const mouth = god.getMouthPos();
+    const plate = furnitures.find(f => f.kind === 'plate');
+    const draggedFood = foods.find(f => f.dragId !== null);
+    const focusTarget = draggedFood || foods[0] || null;
+    if (focusTarget) {
+      const dx = focusTarget.x - god.x;
+      const dy = focusTarget.y - (god.y - 40);
+      const dist = Math.max(1, Math.hypot(dx, dy));
+      god.lookX = lerp(god.lookX, (dx / dist) * 10, dt * 8);
+      god.lookY = lerp(god.lookY, (dy / dist) * 8, dt * 8);
+    }
+
+    if (god.exprTimer > 0) {
+      god.exprTimer -= dt;
+      if (god.expr === 'chew') {
+        god.chewPhase += dt * 16;
+      }
+      if (god.exprTimer <= 0 && god.expr !== 'itchy') {
+        god.expr = 'normal';
+      }
+    }
+
+    if (st.id === 'noon' && !god.noonNapped && god.expr === 'normal') {
+      god.noonNapped = true;
+      god.expr = 'sleepy';
+      god.exprTimer = 2.2;
+      god.sizeCooldown = 2.4;
+    }
+
+    // 鼻ムズムズ＆くしゃみ進行（欠陥3の修正：普段のくしゃみ間隔をゆったりさせ、さらに放置中は進行を35%に抑えて勝手に天井が散らかるのを防ぐ）
+    if (god.expr === 'itchy') {
+      god.itchyProgress += dt;
+      god.noseScale = 1.22 + Math.sin(world.time * 24) * 0.16 + god.itchyProgress * 0.09;
+      if (Math.floor((god.itchyProgress - dt) * 2) !== Math.floor(god.itchyProgress * 2)) {
+        Sound.itchy();
+      }
+      if (god.isPinching) {
+        god.pinchHold += dt;
+        const nose = god.getNosePos();
+        if (god.pinchHold >= 0.45) {
+          stopSneezeSuccess(nose.x, nose.y);
+        }
+      } else if (god.itchyProgress >= 3.4) {
+        triggerSneeze();
+      }
+    } else if (god.expr === 'normal' || god.expr === 'aahn') {
+      // 重力逆転中は次のくしゃみカウントを進めず、放置10秒以上ならさらに穏やかなペースにする
+      if (world.gravityDir === 1) {
+        const idleSlowdown = world.idleTime > 10 ? 0.35 : 1.0;
+        const collectionSpeedup = Math.min(2.5, faceCollection.length * 0.12);
+        god.sneezeCooldown -= effDt * idleSlowdown;
+        if (god.sneezeCooldown <= 0) {
+          god.expr = 'itchy';
+          god.itchyProgress = 0;
+          god.pinchHold = 0;
+          god.sneezeCooldown = Math.max(12.5, st.sneezeInterval - collectionSpeedup);
+        }
+      }
+
+      god.sizeCooldown -= effDt * (world.idleTime > 12 ? 0.5 : 1.0);
+      if (god.sizeCooldown <= 0 && st.sizeInterval < 500) {
+        triggerSizeMischief();
+        god.sizeCooldown = st.sizeInterval + Math.random() * 4.0;
+      }
+
+      god.ffCooldown -= dt * (world.idleTime > 12 ? 0.5 : 1.0);
+      if (god.ffCooldown <= 0) {
+        triggerFastForward();
+        god.ffCooldown = st.ffInterval + Math.random() * 6;
+      }
+    }
+
+    // 口元の「あーん」開口判定
+    let wantOpenMouth = false;
+    for (let i = 0; i < foods.length; i++) {
+      const f = foods[i];
+      const dm = Math.hypot(f.x - mouth.x, f.y - mouth.y);
+      if (dm < 145 && (f.dragId !== null || Math.hypot(f.vx, f.vy) > 40)) {
+        wantOpenMouth = true;
+        break;
+      }
+    }
+    if (wantOpenMouth && (god.expr === 'normal' || god.expr === 'aahn')) {
+      god.expr = 'aahn';
+      god.exprTimer = 0.25;
+    }
+    const targetMouth = (god.expr === 'aahn' || god.expr === 'sneeze') ? 1 : 0;
+    god.mouthOpen = lerp(god.mouthOpen, targetMouth, Math.min(1, dt * 12));
+
+    // ========================================================================
+    // 食べ物の物理・お皿＆口での食事判定・天井での整列貼りつき・補充
+    // ========================================================================
+    const grav = 560 * world.gravityDir;
+
+    for (let i = foods.length - 1; i >= 0; i--) {
+      const f = foods[i];
+      f.spawnPop = Math.min(1, f.spawnPop + dt * 6);
+      f.scale = lerp(f.scale, f.targetScale, Math.min(1, dt * 8));
+      f.wobble += effDt * 3.2;
+      if (f.dripCooldown > 0) f.dripCooldown -= dt;
+
+      const distMouth = Math.hypot(f.x - mouth.x, f.y - mouth.y);
+      const distPlate = plate && !plate.stuckCeiling && world.gravityDir === 1
+        ? Math.hypot(f.x - plate.x, f.y - (plate.y - 18))
+        : 9999;
+
+      const nearFeedSpot = (distMouth < mouth.r + 22) ||
+        (f.dragId === null && distPlate < 44 && Math.abs(f.vy) < 60 && world.time > 2.5 && f.spawnPop >= 1 && f.x > 478 && f.x < 562);
+
+      if (nearFeedSpot && god.expr !== 'sneeze' && god.expr !== 'sleepy') {
+        if (f.scale > 1.55) {
+          if (f.dragId !== null) {
+            god.expr = 'surprised';
+            god.exprTimer = 0.7;
+          } else {
+            f.vy = -180 * world.gravityDir;
+            f.vx = (f.x < mouth.x ? -1 : 1) * 160;
+            god.expr = 'surprised';
+            god.exprTimer = 0.9;
+            Sound.resizeMagic(false);
+            addChainRing(mouth.x, mouth.y, '#ffd166', 90);
+          }
+        } else {
+          if (f.dragId !== null) {
+            activePointers.delete(f.dragId);
+          }
+          const fx = f.x;
+          const fy = f.y;
+          foods.splice(i, 1);
+          god.expr = 'chew';
+          god.exprTimer = 0.95;
+          god.chewPhase = 0;
+          Sound.chew();
+          addSparkles(mouth.x, mouth.y, '#fff099', 10, 120);
+          setTimeout(() => {
+            rewardCare(fx, fy);
+          }, 380);
+          continue;
+        }
+      }
+
+      if (f.dragId !== null) continue;
+
+      // 欠陥3の修正：天井に貼りついた食べ物は割り当てられた整列スロット(ACTIVE_CEIL_XS)に綺麗に並び、1つずつはっきり読める！
+      if (f.stuckCeiling) {
+        if (f.ceilSlot < 0) assignActiveCeilingSlot(f);
+        const slotX = ACTIVE_CEIL_XS[f.ceilSlot];
+        f.vx = 0;
+        f.vy = 0;
+        f.x = lerp(f.x, slotX, Math.min(1, dt * 10));
+        f.y = lerp(f.y, CEIL_Y + 34, Math.min(1, dt * 10));
+        f.rot = lerp(f.rot, Math.sin(f.wobble) * 0.08, dt * 6);
+        continue;
+      }
+
+      f.vy += grav * dt;
+      f.vx *= Math.pow(0.45, dt);
+      f.x += f.vx * dt;
+      f.y += f.vy * dt;
+      f.rot = lerp(f.rot, Math.sin(f.wobble) * 0.06, dt * 4);
+
+      const rad = f.r * f.scale;
+      if (f.x < 50 + rad) { f.x = 50 + rad; f.vx = Math.abs(f.vx) * 0.5; }
+      if (f.x > LW - 50 - rad) { f.x = LW - 50 - rad; f.vx = -Math.abs(f.vx) * 0.5; }
+
+      const onTableX = f.x > 368 && f.x < 562;
+      const tableTopY = FLOOR_Y - 52;
+      if (world.gravityDir === 1 && onTableX && f.vy >= 0 && f.y + rad * 0.8 >= tableTopY && f.y - rad < tableTopY + 18) {
+        if (f.vy > 240 && f.liquidColor) emitLiquidDrop(f, 1.0);
+        f.y = tableTopY - rad * 0.75;
+        f.vy = -f.vy * 0.22;
+        if (Math.abs(f.vy) < 18) f.vy = 0;
+      }
+
+      if (f.y + rad * 0.8 > FLOOR_Y) {
+        if (f.vy > 260 && f.liquidColor) emitLiquidDrop(f, 1.2);
+        if (f.vy > 360 && f.crumbType && Math.random() < 0.4) {
+          if (crumbleFood(f)) continue;
+        }
+        f.y = FLOOR_Y - rad * 0.8;
+        f.vy = -f.vy * 0.25;
+        if (Math.abs(f.vy) < 20) f.vy = 0;
+      }
+
+      // 天井（雲の裏側）に到達したときの整列貼りつき処理
+      if (f.y - rad * 0.65 < CEIL_Y + 14) {
+        const impact = Math.abs(f.vy);
+        f.y = CEIL_Y + 34;
+        if (impact > 150 && f.liquidColor) {
+          emitLiquidDrop(f, 1.3);
+        }
+        if (world.gravityDir === -1 && f.crumbType && !f.isCrumb && impact > 180 && Math.random() < 0.45) {
+          addCeilingTrace(f);
+          if (crumbleFood(f)) continue;
+        }
+        if (world.gravityDir === -1) {
+          f.stuckCeiling = true;
+          f.vy = 0;
+          assignActiveCeilingSlot(f);
+          addCeilingTrace(f);
+          addSparkles(f.x, CEIL_Y + 18, '#ffffff', 5, 65);
+        } else {
+          f.vy = Math.abs(f.vy) * 0.3;
+        }
+      }
+    }
+
+    const mainFoodCount = foods.filter(f => !f.isCrumb).length;
+    if (mainFoodCount < 6) {
+      const spawnX = 130 + Math.random() * 620;
+      const spawnY = world.gravityDir === 1 ? FLOOR_Y - 110 : CEIL_Y + 140;
+      const nf = createFood(pickFoodTypeForCurrentState(), spawnX, spawnY);
+      addChainRing(nf.x, nf.y, '#fff3b0', 60);
+    }
+
+    // ========================================================================
+    // 家具・置物の物理更新（天井貼りつき時も整列スロットを使用）
+    // ========================================================================
+    furnitures.forEach(fu => {
+      fu.scale = lerp(fu.scale, fu.targetScale, Math.min(1, dt * 8));
+      fu.wobble += effDt * 2.5;
+      if (fu.ringPhase > 0) fu.ringPhase = Math.max(0, fu.ringPhase - dt * 0.8);
+      if (fu.fixed || fu.dragId !== null) return;
+
+      if (fu.stuckCeiling) {
+        if (fu.ceilSlot < 0) assignActiveCeilingSlot(fu);
+        const slotX = ACTIVE_CEIL_XS[fu.ceilSlot];
+        fu.x = lerp(fu.x, slotX, Math.min(1, dt * 10));
+        fu.y = lerp(fu.y, CEIL_Y + 36, Math.min(1, dt * 10));
+        fu.vx = 0;
+        fu.vy = 0;
+        return;
+      }
+
+      fu.vy += grav * dt;
+      fu.vx *= Math.pow(0.4, dt);
+      fu.x += fu.vx * dt;
+      fu.y += fu.vy * dt;
+
+      const rad = fu.r * fScaleClamp(fu.scale);
+      if (fu.x < 55 + rad) { fu.x = 55 + rad; fu.vx *= -0.4; }
+      if (fu.x > LW - 55 - rad) { fu.x = LW - 55 - rad; fu.vx *= -0.4; }
+
+      const onTableX = fu.x > 368 && fu.x < 562;
+      const tableTopY = FLOOR_Y - 52;
+      if (world.gravityDir === 1 && onTableX && fu.vy >= 0 && fu.y + rad * 0.6 >= tableTopY && fu.y - rad < tableTopY + 18) {
+        fu.y = tableTopY - rad * 0.55;
+        fu.vy = 0;
+      } else if (fu.y + rad * 0.7 > FLOOR_Y) {
+        fu.y = FLOOR_Y - rad * 0.7;
+        fu.vy = -fu.vy * 0.2;
+        if (Math.abs(fu.vy) < 18) fu.vy = 0;
+      }
+
+      if (fu.y - rad * 0.65 < CEIL_Y + 14) {
+        fu.y = CEIL_Y + 36;
+        if (world.gravityDir === -1) {
+          fu.stuckCeiling = true;
+          fu.vy = 0;
+          assignActiveCeilingSlot(fu);
+          addCeilingTrace(fu);
+        } else {
+          fu.vy = Math.abs(fu.vy) * 0.3;
+        }
+      }
+    });
+
+    // 天井痕跡のポップアニメ減衰
+    for (let i = 0; i < ceilingPile.length; i++) {
+      const cp = ceilingPile[i];
+      if (cp && cp.pop > 1) {
+        cp.pop = Math.max(1, cp.pop - dt * 2.4);
+      }
+    }
+
+    // 液体しずく・パーティクル・連鎖リング・飛んでいく笑顔イラスト更新
+    for (let i = liquidDrops.length - 1; i >= 0; i--) {
+      const d = liquidDrops[i];
+      d.vy += grav * 0.9 * dt;
+      d.x += d.vx * dt;
+      d.y += d.vy * dt;
+      if (d.y >= FLOOR_Y + 4) {
+        addCloudStain(d.x, FLOOR_Y, false, d.color, d.r * 2.4);
+        liquidDrops.splice(i, 1);
+      } else if (d.y <= CEIL_Y - 4) {
+        addCloudStain(d.x, CEIL_Y, true, d.color, d.r * 2.4);
+        liquidDrops.splice(i, 1);
+      }
+    }
+
+    for (let i = particles.length - 1; i >= 0; i--) {
+      const p = particles[i];
+      p.x += p.vx * dt;
+      p.y += p.vy * dt;
+      p.life -= dt;
+      if (p.life <= 0) particles.splice(i, 1);
+    }
+    for (let i = chainRings.length - 1; i >= 0; i--) {
+      const r = chainRings[i];
+      r.r = lerp(r.r, r.maxR, dt * 8);
+      r.alpha -= dt * 1.65;
+      if (r.alpha <= 0) chainRings.splice(i, 1);
+    }
+    for (let i = flyingFaces.length - 1; i >= 0; i--) {
+      const ff = flyingFaces[i];
+      ff.t += dt * 1.95;
+      if (ff.t >= 1) {
+        faceCollection.push({ style: ff.style, pop: 1.38 });
+        flyingFaces.splice(i, 1);
+      }
+    }
+    faceCollection.forEach(fc => {
+      if (fc.pop > 1) fc.pop = Math.max(1, fc.pop - dt * 2.5);
+    });
+  }
+
+  function fScaleClamp(s) { return Math.max(0.6, Math.min(2.2, s)); }
+
+  // ============================================================================
+  // 欠陥2の根本修正：円の輪郭線が内部に一切出ない、単一外形シルエット＆きれいな塗りの雲・おひげ描画
+  // ============================================================================
+  function rgbStr(arr) {
+    return `rgb(${Math.round(arr[0])},${Math.round(arr[1])},${Math.round(arr[2])})`;
+  }
+
+  // 単一の外周ベジェ曲線パスで作る雲シルエット（内部に重なり線が絶対に出ない！）
+  function traceCleanCloudOutline(w, h) {
+    const hw = w * 0.5;
+    const hh = h * 0.5;
+    ctx.beginPath();
+    ctx.moveTo(-hw * 0.78, hh * 0.42);
+    // 左のぷっくり膨らみ
+    ctx.bezierCurveTo(-hw * 1.06, hh * 0.40, -hw * 1.08, -hh * 0.22, -hw * 0.70, -hh * 0.30);
+    // 左上の山
+    ctx.bezierCurveTo(-hw * 0.66, -hh * 0.86, -hw * 0.16, -hh * 1.02, -hw * 0.02, -hh * 0.68);
+    // 右上の高い山
+    ctx.bezierCurveTo(hw * 0.14, -hh * 1.06, hw * 0.68, -hh * 0.90, hw * 0.72, -hh * 0.32);
+    // 右のぷっくり膨らみ
+    ctx.bezierCurveTo(hw * 1.08, -hh * 0.24, hw * 1.06, hh * 0.40, hw * 0.76, hh * 0.42);
+    // 底面のやわらかい繋がり
+    ctx.bezierCurveTo(hw * 0.45, hh * 0.56, -hw * 0.45, hh * 0.56, -hw * 0.78, hh * 0.42);
+    ctx.closePath();
+  }
+
+  function drawPuffyCloud(x, y, w, h, fillStyle, shadeColor = null, rimColor = null) {
+    ctx.save();
+    ctx.translate(x, y);
+
+    // 1. ほんのり下部シャドウ層（輪郭線ではなく柔らかい塗りだけで立体感を表現）
+    if (shadeColor) {
+      ctx.save();
+      ctx.translate(0, h * 0.09);
+      traceCleanCloudOutline(w, h);
+      ctx.fillStyle = shadeColor;
+      ctx.fill();
+      ctx.restore();
+    }
+
+    // 2. メインの真っ白で滑らかな塗りシルエット
+    traceCleanCloudOutline(w, h);
+    ctx.fillStyle = fillStyle;
+    ctx.fill();
+
+    // 3. 外周だけをやさしく縁取る場合も単一パスなので内部の落書き線はゼロ
+    if (rimColor) {
+      ctx.strokeStyle = rimColor;
+      ctx.lineWidth = 2.5;
+      ctx.lineJoin = 'round';
+      ctx.stroke();
+    }
+
+    ctx.restore();
+  }
+
+  // 神さまの白いおひげ専用：輪郭線の重なりが一切ない、滑らかな単一シルエット＋優しい陰影塗り
+  function drawCleanBeard(x, y, w, h) {
+    const hw = w * 0.5;
+    const hh = h * 0.5;
+    ctx.save();
+    ctx.translate(x, y);
+
+    // 下側のやさしい立体陰影
+    ctx.save();
+    ctx.translate(0, 6);
+    traceBeardPath(hw, hh);
+    ctx.fillStyle = '#e7dfd3';
+    ctx.fill();
+    ctx.restore();
+
+    // ひげ本体の真っ白な塗り
+    traceBeardPath(hw, hh);
+    ctx.fillStyle = '#ffffff';
+    ctx.fill();
+
+    ctx.restore();
+  }
+
+  function traceBeardPath(hw, hh) {
+    ctx.beginPath();
+    ctx.moveTo(-hw * 0.88, -hh * 0.18);
+    // 上側の口元に沿うやわらかいカーブ
+    ctx.quadraticCurveTo(0, -hh * 0.42, hw * 0.88, -hh * 0.18);
+    // 右のふっくらカール
+    ctx.bezierCurveTo(hw * 1.08, hh * 0.05, hw * 0.96, hh * 0.68, hw * 0.52, hh * 0.64);
+    // 中央下の豊かな房
+    ctx.bezierCurveTo(hw * 0.34, hh * 1.08, -hw * 0.34, hh * 1.08, -hw * 0.52, hh * 0.64);
+    // 左のふっくらカール
+    ctx.bezierCurveTo(-hw * 0.96, hh * 0.68, -hw * 1.08, hh * 0.05, -hw * 0.88, -hh * 0.18);
+    ctx.closePath();
+  }
+
+  // 床・天井の雲バンパーも円を何個も線描きせず、一続きの滑らかな波形リボン塗りで描画
+  function drawSeamlessCloudBank(yBase, isTop, fillMain, fillShade) {
+    const invLeft = -viewOffsetX / viewScale - 80;
+    const invRight = LW + viewOffsetX / viewScale + 80;
+    const step = 135;
+
+    // 奥の陰影レイヤー
+    ctx.save();
+    ctx.fillStyle = fillShade;
+    ctx.beginPath();
+    if (isTop) {
+      ctx.moveTo(invLeft, -60);
+      ctx.lineTo(invLeft, yBase + 6);
+      for (let x = invLeft; x < invRight; x += step) {
+        ctx.quadraticCurveTo(x + step * 0.5, yBase + 36, x + step, yBase + 6);
+      }
+      ctx.lineTo(invRight, -60);
+    } else {
+      ctx.moveTo(invLeft, LH + 120);
+      ctx.lineTo(invLeft, yBase - 6);
+      for (let x = invLeft; x < invRight; x += step) {
+        ctx.quadraticCurveTo(x + step * 0.5, yBase - 38, x + step, yBase - 6);
+      }
+      ctx.lineTo(invRight, LH + 120);
+    }
+    ctx.closePath();
+    ctx.fill();
+
+    // 手前の明るいメイン雲レイヤー（重なり線ゼロのきれいな塗り）
+    ctx.fillStyle = fillMain;
+    ctx.beginPath();
+    if (isTop) {
+      ctx.moveTo(invLeft, -60);
+      ctx.lineTo(invLeft, yBase - 2);
+      for (let x = invLeft - 40; x < invRight + step; x += step) {
+        ctx.quadraticCurveTo(x + step * 0.5, yBase + 28, x + step, yBase - 2);
+      }
+      ctx.lineTo(invRight + step, -60);
+    } else {
+      ctx.moveTo(invLeft, LH + 120);
+      ctx.lineTo(invLeft, yBase + 4);
+      for (let x = invLeft - 45; x < invRight + step; x += step) {
+        ctx.quadraticCurveTo(x + step * 0.5, yBase - 28, x + step, yBase + 4);
+      }
+      ctx.lineTo(invRight + step, LH + 120);
+    }
+    ctx.closePath();
+    ctx.fill();
+    ctx.restore();
+  }
+
+  function drawSkyAndCelestials() {
+    const invLeft = -viewOffsetX / viewScale - 40;
+    const invTop = -viewOffsetY / viewScale - 40;
+    const invW = (canvas.width / dpr) / viewScale + 80;
+    const invH = (canvas.height / dpr) / viewScale + 80;
+
+    const grad = ctx.createLinearGradient(0, 0, 0, LH);
+    grad.addColorStop(0, rgbStr(world.skyColorTop));
+    grad.addColorStop(0.55, rgbStr(world.skyColorMid));
+    grad.addColorStop(1, rgbStr(world.skyColorBot));
+    ctx.fillStyle = grad;
+    ctx.fillRect(invLeft, invTop, invW, invH);
+
+    const stId = STAGES[world.stageIdx].id;
+
+    if (stId === 'rainbow') {
+      const rainbowColors = ['#ff7b89', '#ffb36b', '#ffe66d', '#7bf1a8', '#7bdff2', '#b28dff'];
+      ctx.save();
+      ctx.globalAlpha = 0.48;
+      rainbowColors.forEach((col, idx) => {
+        ctx.beginPath();
+        ctx.strokeStyle = col;
+        ctx.lineWidth = 16;
+        ctx.arc(LW * 0.5, LH * 0.72, 470 - idx * 15, Math.PI * 1.08, Math.PI * 1.92);
+        ctx.stroke();
+      });
+      ctx.restore();
+    }
+
+    const starAlpha = stId === 'night' ? 0.96 : (stId === 'evening' ? 0.42 : (stId === 'rainbow' ? 0.45 : 0));
+    if (starAlpha > 0.02) {
+      stars.forEach(s => {
+        const tw = 0.55 + 0.45 * Math.sin(world.time * 3 + s.phase);
+        ctx.save();
+        ctx.globalAlpha = starAlpha * tw;
+        ctx.fillStyle = '#fff9c4';
+        ctx.translate(s.x, s.y);
+        ctx.beginPath();
+        for (let k = 0; k < 4; k++) {
+          const a = (k * Math.PI) / 2;
+          ctx.lineTo(Math.cos(a) * s.r * 2.1, Math.sin(a) * s.r * 2.1);
+          ctx.lineTo(Math.cos(a + Math.PI / 4) * s.r * 0.7, Math.sin(a + Math.PI / 4) * s.r * 0.7);
+        }
+        ctx.closePath();
+        ctx.fill();
+        ctx.restore();
+      });
+    }
+
+    // 太陽・夕日・三日月
+    ctx.save();
+    if (stId === 'night') {
+      ctx.translate(1015, 190);
+      ctx.fillStyle = '#fff394';
+      ctx.shadowColor = '#fff394';
+      ctx.shadowBlur = 28;
+      ctx.beginPath();
+      ctx.arc(0, 0, 52, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.shadowBlur = 0;
+      ctx.fillStyle = rgbStr(world.skyColorTop);
+      ctx.beginPath();
+      ctx.arc(18, -10, 44, 0, Math.PI * 2);
+      ctx.fill();
+    } else {
+      const sunPos = stId === 'morning' ? { x: 200, y: 235, c: '#ffe169', r: 54 }
+                   : stId === 'noon'    ? { x: 960, y: 175, c: '#fff275', r: 62 }
+                   : stId === 'evening' ? { x: 1000, y: 295, c: '#ff6b4a', r: 68 }
+                   :                      { x: 980, y: 185, c: '#ffe66d', r: 56 };
+      ctx.translate(sunPos.x, sunPos.y);
+      ctx.fillStyle = sunPos.c;
+      ctx.globalAlpha = 0.26;
+      ctx.beginPath();
+      ctx.arc(0, 0, sunPos.r + 22 + Math.sin(world.time * 2.5) * 6, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.globalAlpha = 1;
+      ctx.beginPath();
+      ctx.arc(0, 0, sunPos.r, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.restore();
+
+    // 流れる背景の雲（輪郭線の重なりがない滑らかな塗り）
+    const cTint = rgbStr(world.cloudTint);
+    const cShade = rgbStr(world.cloudShade);
+    bgClouds.forEach(c => {
+      ctx.save();
+      ctx.globalAlpha = 0.78;
+      drawPuffyCloud(c.x, c.y, 185 * c.scale, 76 * c.scale, cTint, cShade);
+      ctx.restore();
+    });
+
+    butterflies.forEach(b => {
+      ctx.save();
+      ctx.translate(b.x, b.y);
+      const wing = 0.45 + 0.55 * Math.abs(Math.sin(world.time * 11 + b.phase));
+      ctx.fillStyle = b.color;
+      ctx.beginPath();
+      ctx.ellipse(-7 * wing, -4, 9 * wing, 7, -0.3, 0, Math.PI * 2);
+      ctx.ellipse(7 * wing, -4, 9 * wing, 7, 0.3, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+    });
+  }
+
+  function drawShrinkCloudZones() {
+    const hasChangedSize = foods.some(f => Math.abs(f.scale - 1) > 0.2) || furnitures.some(f => Math.abs(f.scale - 1) > 0.2);
+    const pulse = hasChangedSize ? (1 + Math.sin(world.time * 6) * 0.08) : 0.92;
+    const alpha = hasChangedSize ? 0.95 : 0.48;
+
+    [54, LW - 54].forEach((zx, sideIdx) => {
+      const zy = 430;
+      ctx.save();
+      ctx.globalAlpha = alpha;
+      ctx.translate(zx, zy);
+      ctx.scale(pulse, pulse);
+
+      drawPuffyCloud(0, 0, 98, 128, '#eafcff', '#c5eef9', hasChangedSize ? '#48cae4' : null);
+
+      ctx.strokeStyle = '#38b6ff';
+      ctx.lineWidth = 3.5;
+      ctx.lineCap = 'round';
+      ctx.beginPath();
+      for (let a = 0; a < Math.PI * 2.6; a += 0.2) {
+        const sr = 23 - a * 2.4;
+        const sx = Math.cos(a + world.time * 3 * (sideIdx === 0 ? 1 : -1)) * sr;
+        const sy = Math.sin(a + world.time * 3 * (sideIdx === 0 ? 1 : -1)) * sr - 6;
+        if (a === 0) ctx.moveTo(sx, sy);
+        else ctx.lineTo(sx, sy);
+      }
+      ctx.stroke();
+
+      ctx.fillStyle = '#ff8fab';
+      ctx.beginPath();
+      ctx.arc(-16, 30, 9.5, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = '#38b6ff';
+      ctx.beginPath();
+      ctx.moveTo(-2, 30);
+      ctx.lineTo(8, 30);
+      ctx.lineTo(4, 25);
+      ctx.moveTo(8, 30);
+      ctx.lineTo(4, 35);
+      ctx.stroke();
+      ctx.fillStyle = '#7bf1a8';
+      ctx.beginPath();
+      ctx.arc(19, 30, 5.5, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.restore();
+    });
+  }
+
+  // ============================================================================
+  // 神さまの描画（欠陥2修正：雲の衣・頭髪・まゆげ・おひげ全てから内部の重なり輪郭線を一掃！）
+  // ============================================================================
+  function drawGod() {
+    ctx.save();
+    ctx.translate(god.x, god.y);
+    ctx.rotate(god.rot);
+
+    const breath = 1 + Math.sin(world.time * 2.2) * 0.022;
+    ctx.scale(breath, 2 - breath);
+
+    // 1. 巨大なふわふわ雲の衣・胴体（単一シルエットの美しい塗りと柔らかな陰影のみ）
+    drawPuffyCloud(0, 122, 640, 290, '#fffdf8', '#ede3d2');
+    drawPuffyCloud(0, 82, 500, 230, '#fff7ea', '#f3e6d0');
+
+    // 金色の神さま首飾りリボンと勾玉チャーム
+    ctx.strokeStyle = '#ffd166';
+    ctx.lineWidth = 12;
+    ctx.lineCap = 'round';
+    ctx.beginPath();
+    ctx.arc(0, 18, 142, 0.22 * Math.PI, 0.78 * Math.PI);
+    ctx.stroke();
+    ctx.fillStyle = '#4ecdc4';
+    ctx.beginPath();
+    ctx.arc(0, 162, 22, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = '#ffffff';
+    ctx.beginPath();
+    ctx.arc(-6, 156, 6, 0, Math.PI * 2);
+    ctx.fill();
+
+    // 2. 頭上の輝く光輪
+    ctx.save();
+    ctx.translate(0, -206 + Math.sin(world.time * 3) * 5);
+    ctx.strokeStyle = '#ffe066';
+    ctx.lineWidth = 11;
+    ctx.beginPath();
+    ctx.ellipse(0, 0, 82, 21, 0, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.restore();
+
+    // 3. ふわふわ雲の頭髪と大きな丸いお顔
+    drawPuffyCloud(0, -118, 305, 142, '#ffffff', '#e8e2d9');
+
+    // 両耳（お顔の後ろ側に描くことで耳の輪郭線も顔の中に食い込まないきれいな仕上がり）
+    ctx.fillStyle = '#ffe5cf';
+    ctx.strokeStyle = '#ebb996';
+    ctx.lineWidth = 3.5;
+    [-130, 130].forEach(ex => {
+      ctx.beginPath();
+      ctx.ellipse(ex, -34, 22, 34, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+    });
+
+    // お顔本体
+    ctx.fillStyle = '#ffe5cf';
+    ctx.strokeStyle = '#ebb996';
+    ctx.lineWidth = 3.5;
+    ctx.beginPath();
+    ctx.arc(0, -42, 134, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+
+    // ふわふわの白いおひげ（重なり線が一切ない単一ベジェ曲線のきれいな塗り！）
+    drawCleanBeard(0, 96, 224, 88);
+
+    // ほっぺの赤み
+    const chewOffset = god.expr === 'chew' ? Math.sin(god.chewPhase) * 9 : 0;
+    ctx.fillStyle = (god.expr === 'happy' || god.expr === 'pinched' || god.expr === 'chew')
+      ? 'rgba(255, 115, 145, 0.52)'
+      : 'rgba(255, 145, 165, 0.34)';
+    ctx.beginPath();
+    ctx.ellipse(-82, -16 + chewOffset * 0.4, 28 + Math.abs(chewOffset) * 0.4, 19, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.beginPath();
+    ctx.ellipse(82, -16 - chewOffset * 0.4, 28 + Math.abs(chewOffset) * 0.4, 19, 0, 0, Math.PI * 2);
+    ctx.fill();
+
+    // 4. ぷっくり白い雲まゆげ（こちらも重なり線ゼロのきれいな塗り）と大きな目
+    const eyeY = -74;
+    const eyeSpacing = 56;
+    [-1, 1].forEach(dir => {
+      ctx.save();
+      const browLift = god.expr === 'surprised' || god.expr === 'aahn' ? -12
+                     : god.expr === 'itchy' ? 6
+                     : 0;
+      ctx.translate(dir * 56, eyeY - 34 + browLift);
+      ctx.rotate(god.expr === 'itchy' ? -dir * 0.25 : (god.expr === 'mischief' ? dir * 0.2 : 0));
+      drawPuffyCloud(0, 0, 56, 24, '#ffffff', '#dfd7cb');
+      ctx.restore();
+    });
+
+    ctx.strokeStyle = '#5c4738';
+    ctx.fillStyle = '#5c4738';
+    ctx.lineWidth = 6;
+    ctx.lineCap = 'round';
+
+    [-1, 1].forEach(dir => {
+      const ex = dir * eyeSpacing;
+      if (god.expr === 'happy' || god.expr === 'pinched') {
+        ctx.beginPath();
+        ctx.arc(ex, eyeY + 6, 20, Math.PI * 1.1, Math.PI * 1.9);
+        ctx.stroke();
+      } else if (god.expr === 'itchy' || god.expr === 'sneeze') {
+        ctx.beginPath();
+        ctx.moveTo(ex - dir * 16, eyeY - 12);
+        ctx.lineTo(ex + dir * 12, eyeY);
+        ctx.lineTo(ex - dir * 16, eyeY + 12);
+        ctx.stroke();
+      } else if (god.expr === 'sleepy' || god.blinkDur > 0) {
+        ctx.beginPath();
+        ctx.arc(ex, eyeY - 4, 18, 0.1 * Math.PI, 0.9 * Math.PI);
+        ctx.stroke();
+      } else if (god.expr === 'mischief' && dir === 1) {
+        ctx.beginPath();
+        ctx.arc(ex, eyeY + 4, 18, Math.PI * 1.1, Math.PI * 1.9);
+        ctx.stroke();
+      } else {
+        const er = god.expr === 'surprised' ? 23 : 20;
+        ctx.fillStyle = '#ffffff';
+        ctx.beginPath();
+        ctx.arc(ex, eyeY, er + 4, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = '#4a3525';
+        ctx.beginPath();
+        ctx.arc(ex + god.lookX * 0.55, eyeY + god.lookY * 0.55, er * 0.72, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = '#ffffff';
+        ctx.beginPath();
+        ctx.arc(ex + god.lookX * 0.55 - 5, eyeY + god.lookY * 0.55 - 6, 6, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    });
+
+    if (god.expr === 'sleepy') {
+      const br = 18 + Math.sin(world.time * 4) * 6;
+      ctx.fillStyle = 'rgba(195, 240, 255, 0.65)';
+      ctx.strokeStyle = '#ffffff';
+      ctx.lineWidth = 2.5;
+      ctx.beginPath();
+      ctx.arc(46, -24, br, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+    }
+
+    // 5. 大きな口
+    const mouthY = 26;
+    if (god.expr === 'aahn' || god.expr === 'sneeze' || god.mouthOpen > 0.25) {
+      const openR = 32 + god.mouthOpen * 26;
+      ctx.fillStyle = '#9e3b4b';
+      ctx.beginPath();
+      ctx.ellipse(0, mouthY + 8, openR * 1.15, openR, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = '#ff8fa3';
+      ctx.beginPath();
+      ctx.ellipse(0, mouthY + 22, openR * 0.75, openR * 0.45, 0, 0, Math.PI);
+      ctx.fill();
+    } else if (god.expr === 'chew') {
+      ctx.strokeStyle = '#5c4738';
+      ctx.lineWidth = 6;
+      ctx.beginPath();
+      ctx.moveTo(-24 + chewOffset, mouthY + 6);
+      ctx.quadraticCurveTo(0, mouthY + 20 + Math.abs(chewOffset), 24 + chewOffset, mouthY + 6);
+      ctx.stroke();
+    } else if (god.expr === 'surprised') {
+      ctx.fillStyle = '#9e3b4b';
+      ctx.beginPath();
+      ctx.arc(0, mouthY + 10, 20, 0, Math.PI * 2);
+      ctx.fill();
+    } else if (god.expr === 'itchy') {
+      ctx.strokeStyle = '#5c4738';
+      ctx.lineWidth = 5.5;
+      ctx.beginPath();
+      ctx.moveTo(-28, mouthY + 12);
+      ctx.quadraticCurveTo(-10, mouthY + 2, 0, mouthY + 12);
+      ctx.quadraticCurveTo(10, mouthY + 22, 28, mouthY + 12);
+      ctx.stroke();
+    } else {
+      ctx.fillStyle = god.expr === 'happy' ? '#d94f66' : 'transparent';
+      ctx.strokeStyle = '#5c4738';
+      ctx.lineWidth = 6;
+      ctx.beginPath();
+      ctx.arc(0, mouthY - 4, 34, 0.15 * Math.PI, 0.85 * Math.PI);
+      if (god.expr === 'happy') {
+        ctx.closePath();
+        ctx.fill();
+      }
+      ctx.stroke();
+    }
+
+    // 6. 顔の中央のはっきり大きな丸いお鼻
+    const ny = -34;
+    const nr = 32 * god.noseScale;
+    const itchyShake = god.expr === 'itchy' ? Math.sin(world.time * 42) * 5 : 0;
+
+    if (god.expr === 'itchy') {
+      const wave = (world.time * 2.4) % 1;
+      ctx.strokeStyle = `rgba(255, 110, 145, ${1 - wave})`;
+      ctx.lineWidth = 4;
+      ctx.beginPath();
+      ctx.arc(itchyShake, ny, nr + wave * 34, 0, Math.PI * 2);
+      ctx.stroke();
+    }
+
+    ctx.fillStyle = god.expr === 'itchy' ? '#ff5d8f' : (god.expr === 'pinched' ? '#ff7aa2' : '#ff9ebb');
+    ctx.strokeStyle = '#e06d8f';
+    ctx.lineWidth = 3.5;
+    ctx.beginPath();
+    ctx.arc(itchyShake, ny, nr, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.fillStyle = 'rgba(255,255,255,0.65)';
+    ctx.beginPath();
+    ctx.ellipse(itchyShake - nr * 0.3, ny - nr * 0.3, nr * 0.32, nr * 0.2, -0.5, 0, Math.PI * 2);
+    ctx.fill();
+
+    if (god.isPinching || god.expr === 'pinched') {
+      drawPuffyCloud(0, ny + 4, 82, 44, 'rgba(255,255,255,0.92)', '#ffd6e0');
+    }
+
+    // 7. はっきり大きく描かれた左右の両手（親指と手のひらも線が食い込まない一続き塗り）
+    [-1, 1].forEach(dir => {
+      ctx.save();
+      let hx = dir * 245;
+      let hy = 45 + Math.sin(god.handWave + dir) * 16;
+      if (god.expr === 'happy') {
+        hy = -55 + Math.sin(world.time * 12) * 14;
+        hx = dir * 230;
+      } else if (god.expr === 'aahn') {
+        hy = 15;
+        hx = dir * 205;
+      } else if (god.expr === 'mischief') {
+        hy = -25 + dir * 25;
+        hx = dir * 225;
+      } else if (god.expr === 'itchy') {
+        hy = -5;
+        hx = dir * 185;
+      }
+      ctx.translate(hx, hy);
+      ctx.fillStyle = '#ffe5cf';
+      ctx.strokeStyle = '#ebb996';
+      ctx.lineWidth = 3.5;
+      // 親指を先に描いてから手のひらを塗りで重ねて内側の線を消す
+      ctx.beginPath();
+      ctx.arc(-dir * 32, -16, 17, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.arc(0, 0, 44, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.arc(-dir * 30, -15, 15, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+    });
+
+    ctx.restore();
+  }
+
+  // ============================================================================
+  // 雲の大地・天井の雲・染み痕跡・整列した天井の貼りつき山・花の描画
+  // ============================================================================
+  function drawFloorAndCeilingClouds() {
+    const cTint = rgbStr(world.cloudTint);
+    const cShade = rgbStr(world.cloudShade);
+
+    // 下の雲の大地と上部（天井＝雲の裏側）を重なり線が一切ないシームレスな雲塗りで描画
+    drawSeamlessCloudBank(FLOOR_Y + 14, false, cTint, cShade);
+    fgClouds.forEach(c => {
+      ctx.save();
+      ctx.globalAlpha = 0.65;
+      drawPuffyCloud(c.x, c.y, 195 * c.scale, 76 * c.scale, '#ffffff');
+      ctx.restore();
+    });
+
+    drawSeamlessCloudBank(CEIL_Y - 12, true, cTint, cShade);
+
+    // 雲に滴って染み広がった味噌汁・ジュース・メロンソーダの染み痕跡
+    cloudStains.forEach(s => {
+      ctx.save();
+      ctx.globalAlpha = s.alpha;
+      ctx.fillStyle = s.color;
+      ctx.beginPath();
+      ctx.ellipse(s.x, s.y, s.rx, s.ry, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.beginPath();
+      ctx.ellipse(s.x + s.rx * 0.45, s.y + 4, s.rx * 0.45, s.ry * 0.6, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+    });
+
+    // 雲の上に咲くパステルのお花
+    cloudFlowers.forEach(fl => {
+      const sway = Math.sin(world.time * 2.6 + fl.phase) * 7;
+      ctx.save();
+      ctx.translate(fl.x, fl.y);
+      ctx.strokeStyle = '#6ccf7f';
+      ctx.lineWidth = 3.5;
+      ctx.beginPath();
+      ctx.moveTo(0, 10);
+      ctx.quadraticCurveTo(sway * 0.5, -4, sway, -16);
+      ctx.stroke();
+
+      ctx.translate(sway, -18);
+      ctx.fillStyle = fl.color;
+      for (let p = 0; p < 5; p++) {
+        const a = (p * Math.PI * 2) / 5 + world.time * 0.4;
+        ctx.beginPath();
+        ctx.arc(Math.cos(a) * fl.size * 0.52, Math.sin(a) * fl.size * 0.52, fl.size * 0.42, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.fillStyle = '#fff380';
+      ctx.beginPath();
+      ctx.arc(0, 0, fl.size * 0.32, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+    });
+
+    // 溜まるもの(B) ＆ 欠陥3の修正：天井（画面上部）に84px間隔で綺麗に一列整列し、1つずつ何の食べ物・置物か一目で読める山
+    for (let i = 0; i < ceilingPile.length; i++) {
+      const cp = ceilingPile[i];
+      if (!cp) continue;
+      ctx.save();
+      ctx.translate(cp.x, cp.y);
+      const sc = cp.scale * (cp.pop || 1);
+      ctx.scale(sc, sc);
+
+      // 背後に柔らかい白雲クッションを敷いて空の色に関わらずくっきり見せる
+      drawPuffyCloud(0, -10, 62, 26, 'rgba(255,255,255,0.92)');
+
+      ctx.save();
+      ctx.rotate(cp.rot);
+      if (cp.isFood && FOOD_DEFS[cp.type]) {
+        drawFoodGraphic(cp.type, 0.85, 0);
+      } else {
+        drawFurnitureGraphic(cp.type, 0);
+      }
+      ctx.restore();
+
+      ctx.restore();
+    }
+  }
+
+  // ============================================================================
+  // 家具・置物 12種類のベクター描画
+  // ============================================================================
+  function drawFurnitureGraphic(kind, ringPhase = 0) {
+    switch (kind) {
+      case 'table': {
+        ctx.fillStyle = '#c97a38';
+        roundRectPath(ctx, -76, -8, 18, 34, 6);
+        ctx.fill();
+        roundRectPath(ctx, 58, -8, 18, 34, 6);
+        ctx.fill();
+        ctx.fillStyle = '#f4b942';
+        ctx.strokeStyle = '#c97a38';
+        ctx.lineWidth = 4;
+        roundRectPath(ctx, -108, -26, 216, 24, 11);
+        ctx.fill();
+        ctx.stroke();
+        break;
+      }
+      case 'plate': {
+        ctx.fillStyle = '#ffffff';
+        ctx.strokeStyle = '#ffd166';
+        ctx.lineWidth = 5;
+        ctx.beginPath();
+        ctx.ellipse(0, 4, 52, 16, 0, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+        ctx.strokeStyle = '#9be7ff';
+        ctx.lineWidth = 2.5;
+        ctx.beginPath();
+        ctx.ellipse(0, 4, 36, 9, 0, 0, Math.PI * 2);
+        ctx.stroke();
+        break;
+      }
+      case 'zabuton': {
+        ctx.fillStyle = '#ff6b6b';
+        ctx.strokeStyle = '#ffd166';
+        ctx.lineWidth = 3;
+        roundRectPath(ctx, -40, -14, 80, 28, 12);
+        ctx.fill();
+        ctx.stroke();
+        ctx.fillStyle = '#ffe66d';
+        [-36, 36].forEach(tx => {
+          ctx.beginPath();
+          ctx.arc(tx, 0, 6, 0, Math.PI * 2);
+          ctx.fill();
+        });
+        break;
+      }
+      case 'pillow': {
+        ctx.fillStyle = '#b8c0ff';
+        ctx.strokeStyle = '#8e9aaf';
+        ctx.lineWidth = 3;
+        roundRectPath(ctx, -34, -16, 68, 32, 16);
+        ctx.fill();
+        ctx.stroke();
+        ctx.fillStyle = '#fff3b0';
+        ctx.beginPath();
+        ctx.arc(0, 0, 7, 0, Math.PI * 2);
+        ctx.fill();
+        break;
+      }
+      case 'hourglass': {
+        ctx.save();
+        if (world.fastForwardTimer > 0) ctx.rotate(world.time * 8);
+        ctx.fillStyle = '#ffd166';
+        roundRectPath(ctx, -18, -26, 36, 7, 3);
+        ctx.fill();
+        roundRectPath(ctx, -18, 19, 36, 7, 3);
+        ctx.fill();
+        ctx.fillStyle = '#d8f3ff';
+        ctx.strokeStyle = '#72bcd4';
+        ctx.lineWidth = 2.5;
+        ctx.beginPath();
+        ctx.moveTo(-14, -19);
+        ctx.lineTo(14, -19);
+        ctx.lineTo(-14, 19);
+        ctx.lineTo(14, 19);
+        ctx.closePath();
+        ctx.fill();
+        ctx.stroke();
+        ctx.restore();
+        break;
+      }
+      case 'teapot': {
+        ctx.fillStyle = '#7bc96f';
+        ctx.strokeStyle = '#4c9141';
+        ctx.lineWidth = 3;
+        ctx.beginPath();
+        ctx.arc(0, 4, 21, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+        ctx.beginPath();
+        ctx.moveTo(18, 0);
+        ctx.lineTo(30, -10);
+        ctx.stroke();
+        ctx.beginPath();
+        ctx.arc(-8, -14, 12, Math.PI * 0.9, Math.PI * 2.1);
+        ctx.stroke();
+        break;
+      }
+      case 'vase': {
+        ctx.fillStyle = '#7bdff2';
+        ctx.strokeStyle = '#4ea8de';
+        ctx.lineWidth = 3;
+        ctx.beginPath();
+        ctx.arc(0, 8, 17, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+        roundRectPath(ctx, -8, -14, 16, 14, 4);
+        ctx.fill();
+        ctx.fillStyle = '#ff8fab';
+        ctx.beginPath();
+        ctx.arc(0, -22, 9, 0, Math.PI * 2);
+        ctx.fill();
+        break;
+      }
+      case 'maneki': {
+        ctx.fillStyle = '#ffffff';
+        ctx.strokeStyle = '#d4a373';
+        ctx.lineWidth = 3;
+        ctx.beginPath();
+        ctx.moveTo(-15, -10); ctx.lineTo(-17, -25); ctx.lineTo(-4, -16);
+        ctx.moveTo(15, -10);  ctx.lineTo(17, -25);  ctx.lineTo(4, -16);
+        ctx.fill();
+        ctx.stroke();
+        ctx.beginPath();
+        ctx.ellipse(0, 6, 19, 21, 0, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+        ctx.fillStyle = '#ff595e';
+        roundRectPath(ctx, -14, 4, 28, 6, 3);
+        ctx.fill();
+        const pawY = -6 + Math.sin(world.time * 5) * 6;
+        ctx.fillStyle = '#ffffff';
+        ctx.beginPath();
+        ctx.arc(-18, pawY, 7, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+        break;
+      }
+      case 'windchime': {
+        const swing = Math.sin(world.time * 3.5) * (0.12 + ringPhase * 0.4);
+        ctx.strokeStyle = '#b08968';
+        ctx.lineWidth = 4;
+        ctx.beginPath();
+        ctx.moveTo(-14, 28);
+        ctx.lineTo(-14, -26);
+        ctx.lineTo(12, -26);
+        ctx.stroke();
+        ctx.save();
+        ctx.translate(10, -26);
+        ctx.rotate(swing);
+        ctx.fillStyle = 'rgba(135, 225, 255, 0.85)';
+        ctx.strokeStyle = '#48cae4';
+        ctx.lineWidth = 2.5;
+        ctx.beginPath();
+        ctx.arc(0, 14, 13, Math.PI, 0);
+        ctx.lineTo(13, 22);
+        ctx.lineTo(-13, 22);
+        ctx.closePath();
+        ctx.fill();
+        ctx.stroke();
+        ctx.fillStyle = '#ff9ebb';
+        roundRectPath(ctx, -4, 28, 8, 18, 2);
+        ctx.fill();
+        ctx.restore();
+        break;
+      }
+      case 'mallet': {
+        ctx.save();
+        ctx.rotate(-0.4);
+        ctx.fillStyle = '#b07d4f';
+        roundRectPath(ctx, -4, 0, 8, 26, 3);
+        ctx.fill();
+        ctx.fillStyle = '#e63946';
+        ctx.strokeStyle = '#ffd166';
+        ctx.lineWidth = 3;
+        roundRectPath(ctx, -20, -18, 40, 22, 9);
+        ctx.fill();
+        ctx.stroke();
+        ctx.restore();
+        break;
+      }
+      case 'blocks': {
+        ctx.fillStyle = '#ffadad';
+        roundRectPath(ctx, -20, 2, 19, 19, 4);
+        ctx.fill();
+        ctx.fillStyle = '#9bf6ff';
+        roundRectPath(ctx, 1, 2, 19, 19, 4);
+        ctx.fill();
+        ctx.fillStyle = '#fdffb6';
+        ctx.beginPath();
+        ctx.moveTo(-14, 2);
+        ctx.lineTo(14, 2);
+        ctx.lineTo(0, -20);
+        ctx.closePath();
+        ctx.fill();
+        break;
+      }
+      case 'lantern': {
+        const lit = STAGES[world.stageIdx].id === 'night' || STAGES[world.stageIdx].id === 'evening';
+        if (lit) {
+          ctx.fillStyle = 'rgba(255, 230, 105, 0.35)';
+          ctx.beginPath();
+          ctx.arc(0, 0, 38, 0, Math.PI * 2);
+          ctx.fill();
+        }
+        ctx.fillStyle = lit ? '#ffe66d' : '#fff3c4';
+        ctx.strokeStyle = '#e09f3e';
+        ctx.lineWidth = 3.5;
+        roundRectPath(ctx, -15, -18, 30, 36, 9);
+        ctx.fill();
+        ctx.stroke();
+        break;
+      }
+    }
+  }
+
+  // ============================================================================
+  // 運べる食べ物 15種類＋かけら4種のベクター描画（ごはん山も内部重なり線なしのクリーン描画）
+  // ============================================================================
+  function drawFoodGraphic(type, liquidLevel = 1, tilt = 0) {
+    switch (type) {
+      case 'rice': {
+        // 山盛り白ごはん（重なり線が出ない単一ドームシルエット）＋お茶碗
+        ctx.fillStyle = '#ffffff';
+        ctx.strokeStyle = '#dfe7ef';
+        ctx.lineWidth = 2.5;
+        ctx.beginPath();
+        ctx.moveTo(-23, -2);
+        ctx.bezierCurveTo(-24, -22, -10, -30, 0, -30);
+        ctx.bezierCurveTo(10, -30, 24, -22, 23, -2);
+        ctx.closePath();
+        ctx.fill();
+        ctx.stroke();
+
+        ctx.fillStyle = '#4ea8de';
+        ctx.beginPath();
+        ctx.arc(0, -2, 25, 0, Math.PI);
+        ctx.closePath();
+        ctx.fill();
+        ctx.fillStyle = '#3a86ff';
+        roundRectPath(ctx, -11, 20, 22, 6, 3);
+        ctx.fill();
+        break;
+      }
+      case 'miso': {
+        ctx.fillStyle = '#3d2c2e';
+        ctx.beginPath();
+        ctx.arc(0, -2, 26, 0, Math.PI);
+        ctx.closePath();
+        ctx.fill();
+        ctx.fillStyle = '#d64045';
+        ctx.beginPath();
+        ctx.arc(0, 0, 24, 0.08 * Math.PI, 0.92 * Math.PI);
+        ctx.fill();
+        ctx.save();
+        ctx.rotate(-tilt * 0.6);
+        ctx.fillStyle = '#c87d4b';
+        ctx.beginPath();
+        ctx.ellipse(0, -2 + (1 - liquidLevel) * 6, 22 * Math.max(0.5, liquidLevel), 8, 0, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = '#fffdf5';
+        roundRectPath(ctx, -10, -5, 8, 7, 2);
+        ctx.fill();
+        ctx.fillStyle = '#52b788';
+        ctx.beginPath();
+        ctx.arc(7, -3, 3.5, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.restore();
+        break;
+      }
+      case 'juice': {
+        ctx.fillStyle = 'rgba(255,255,255,0.78)';
+        ctx.strokeStyle = '#90e0ef';
+        ctx.lineWidth = 3;
+        roundRectPath(ctx, -17, -20, 34, 42, 7);
+        ctx.fill();
+        const jh = 32 * Math.max(0.2, liquidLevel);
+        ctx.fillStyle = '#ff9f2e';
+        roundRectPath(ctx, -14, 19 - jh, 28, jh, 5);
+        ctx.fill();
+        ctx.stroke();
+        ctx.strokeStyle = '#ff595e';
+        ctx.lineWidth = 4;
+        ctx.beginPath();
+        ctx.moveTo(4, -6);
+        ctx.lineTo(12, -29);
+        ctx.lineTo(19, -29);
+        ctx.stroke();
+        break;
+      }
+      case 'cake': {
+        ctx.fillStyle = '#fff3b0';
+        roundRectPath(ctx, -24, -8, 48, 28, 6);
+        ctx.fill();
+        ctx.fillStyle = '#ffccd5';
+        ctx.fillRect(-24, 3, 48, 6);
+        ctx.fillStyle = '#ffffff';
+        roundRectPath(ctx, -25, -13, 50, 11, 5);
+        ctx.fill();
+        ctx.fillStyle = '#ff3355';
+        ctx.beginPath();
+        ctx.moveTo(0, -30);
+        ctx.quadraticCurveTo(12, -26, 9, -12);
+        ctx.lineTo(-9, -12);
+        ctx.quadraticCurveTo(-12, -26, 0, -30);
+        ctx.fill();
+        break;
+      }
+      case 'pudding': {
+        ctx.fillStyle = '#ffffff';
+        ctx.beginPath();
+        ctx.ellipse(0, 18, 26, 8, 0, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = '#ffd166';
+        ctx.beginPath();
+        ctx.moveTo(-20, 16);
+        ctx.lineTo(-14, -12);
+        ctx.lineTo(14, -12);
+        ctx.lineTo(20, 16);
+        ctx.closePath();
+        ctx.fill();
+        ctx.fillStyle = '#7f4f24';
+        ctx.beginPath();
+        ctx.ellipse(0, -11, 14, 5, 0, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = '#ef233c';
+        ctx.beginPath();
+        ctx.arc(0, -19, 6, 0, Math.PI * 2);
+        ctx.fill();
+        break;
+      }
+      case 'onigiri': {
+        ctx.fillStyle = '#ffffff';
+        ctx.strokeStyle = '#dce3ea';
+        ctx.lineWidth = 2.5;
+        ctx.beginPath();
+        ctx.moveTo(0, -24);
+        ctx.quadraticCurveTo(26, 8, 19, 19);
+        ctx.lineTo(-19, 19);
+        ctx.quadraticCurveTo(-26, 8, 0, -24);
+        ctx.fill();
+        ctx.stroke();
+        ctx.fillStyle = '#2b2d42';
+        roundRectPath(ctx, -11, 2, 22, 18, 3);
+        ctx.fill();
+        break;
+      }
+      case 'toast': {
+        ctx.fillStyle = '#d48c46';
+        roundRectPath(ctx, -25, -22, 50, 44, 10);
+        ctx.fill();
+        ctx.fillStyle = '#fff1d0';
+        roundRectPath(ctx, -20, -17, 40, 34, 7);
+        ctx.fill();
+        ctx.fillStyle = '#ffffff';
+        ctx.beginPath();
+        ctx.ellipse(0, 1, 15, 13, 0.2, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = '#ffb703';
+        ctx.beginPath();
+        ctx.arc(0, 1, 8, 0, Math.PI * 2);
+        ctx.fill();
+        break;
+      }
+      case 'shrimp': {
+        ctx.fillStyle = '#ff4d4d';
+        ctx.beginPath();
+        ctx.moveTo(20, -6);
+        ctx.lineTo(32, -16);
+        ctx.lineTo(30, 2);
+        ctx.closePath();
+        ctx.fill();
+        ctx.fillStyle = '#f4a261';
+        ctx.strokeStyle = '#e76f51';
+        ctx.lineWidth = 2.5;
+        ctx.beginPath();
+        ctx.ellipse(-3, 0, 24, 13, -0.2, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+        break;
+      }
+      case 'grape': {
+        ctx.strokeStyle = '#52b788';
+        ctx.lineWidth = 3.5;
+        ctx.beginPath();
+        ctx.moveTo(0, -16);
+        ctx.lineTo(0, -25);
+        ctx.stroke();
+        ctx.fillStyle = '#9b5de5';
+        const pts = [[-10,-10],[0,-10],[10,-10],[-13,0],[-4,0],[5,0],[13,0],[-8,10],[2,10],[0,19]];
+        pts.forEach(([gx, gy]) => {
+          ctx.beginPath();
+          ctx.arc(gx, gy, 7.5, 0, Math.PI * 2);
+          ctx.fill();
+        });
+        break;
+      }
+      case 'apple': {
+        ctx.fillStyle = '#ff4757';
+        ctx.beginPath();
+        ctx.arc(-6, 2, 17, 0, Math.PI * 2);
+        ctx.arc(6, 2, 17, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = '#2ed573';
+        ctx.beginPath();
+        ctx.ellipse(6, -18, 8, 4.5, -0.4, 0, Math.PI * 2);
+        ctx.fill();
+        break;
+      }
+      case 'banana': {
+        ctx.strokeStyle = '#ffd60a';
+        ctx.lineWidth = 13;
+        ctx.lineCap = 'round';
+        ctx.beginPath();
+        ctx.arc(0, -12, 24, 0.2 * Math.PI, 0.85 * Math.PI);
+        ctx.stroke();
+        ctx.strokeStyle = '#f4a261';
+        ctx.lineWidth = 2;
+        ctx.stroke();
+        break;
+      }
+      case 'melonSoda': {
+        ctx.fillStyle = 'rgba(255,255,255,0.82)';
+        ctx.strokeStyle = '#a8dadc';
+        ctx.lineWidth = 3;
+        roundRectPath(ctx, -17, -18, 34, 42, 8);
+        ctx.fill();
+        const mh = 31 * Math.max(0.22, liquidLevel);
+        ctx.fillStyle = '#3cd693';
+        roundRectPath(ctx, -14, 21 - mh, 28, mh, 6);
+        ctx.fill();
+        ctx.stroke();
+        ctx.fillStyle = '#fffdf7';
+        ctx.beginPath();
+        ctx.arc(0, -14, 12, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = '#ff3355';
+        ctx.beginPath();
+        ctx.arc(5, -24, 5, 0, Math.PI * 2);
+        ctx.fill();
+        break;
+      }
+      case 'pancake': {
+        for (let k = 2; k >= 0; k--) {
+          const py = k * 9 - 4;
+          ctx.fillStyle = '#e09f3e';
+          ctx.strokeStyle = '#b5651d';
+          ctx.lineWidth = 2;
+          ctx.beginPath();
+          ctx.ellipse(0, py, 25, 9, 0, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.stroke();
+        }
+        ctx.fillStyle = '#fff380';
+        roundRectPath(ctx, -7, -13, 14, 8, 2);
+        ctx.fill();
+        break;
+      }
+      case 'taiyaki': {
+        ctx.fillStyle = '#dda15e';
+        ctx.strokeStyle = '#bc6c25';
+        ctx.lineWidth = 2.5;
+        ctx.beginPath();
+        ctx.moveTo(16, 0);
+        ctx.lineTo(29, -13);
+        ctx.lineTo(28, 13);
+        ctx.closePath();
+        ctx.fill();
+        ctx.stroke();
+        ctx.beginPath();
+        ctx.ellipse(-4, 0, 22, 15, 0, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+        ctx.fillStyle = '#4a3525';
+        ctx.beginPath();
+        ctx.arc(-14, -4, 3, 0, Math.PI * 2);
+        ctx.fill();
+        break;
+      }
+      case 'starCandy': {
+        ctx.strokeStyle = '#ffffff';
+        ctx.lineWidth = 4;
+        ctx.beginPath();
+        ctx.moveTo(0, 8);
+        ctx.lineTo(0, 26);
+        ctx.stroke();
+        ctx.fillStyle = '#ffd166';
+        ctx.strokeStyle = '#ff9f1c';
+        ctx.lineWidth = 2.5;
+        ctx.beginPath();
+        for (let i = 0; i < 5; i++) {
+          const a = (i * Math.PI * 2) / 5 - Math.PI / 2;
+          const b = a + Math.PI / 5;
+          ctx.lineTo(Math.cos(a) * 20, Math.sin(a) * 20 - 4);
+          ctx.lineTo(Math.cos(b) * 9, Math.sin(b) * 9 - 4);
+        }
+        ctx.closePath();
+        ctx.fill();
+        ctx.stroke();
+        break;
+      }
+      case 'crumb_rice': {
+        ctx.fillStyle = '#ffffff';
+        ctx.strokeStyle = '#d9e2ec';
+        ctx.lineWidth = 1.8;
+        [[-5, -2], [5, -1], [0, 5]].forEach(([rx, ry]) => {
+          ctx.beginPath();
+          ctx.ellipse(rx, ry, 5.5, 3.8, 0.3, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.stroke();
+        });
+        break;
+      }
+      case 'crumb_strawberry': {
+        ctx.fillStyle = '#ff3355';
+        ctx.beginPath();
+        ctx.arc(0, 0, 10, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = '#52b788';
+        ctx.fillRect(-5, -12, 10, 4);
+        break;
+      }
+      case 'crumb_sponge': {
+        ctx.fillStyle = '#fff3b0';
+        roundRectPath(ctx, -12, -8, 24, 16, 4);
+        ctx.fill();
+        ctx.fillStyle = '#ffffff';
+        roundRectPath(ctx, -12, -10, 24, 6, 3);
+        ctx.fill();
+        break;
+      }
+      case 'crumb_pancake': {
+        ctx.fillStyle = '#e09f3e';
+        ctx.strokeStyle = '#b5651d';
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.ellipse(0, 0, 18, 7, 0, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+        break;
+      }
+    }
+  }
+
+  // ============================================================================
+  // 欠陥1の根本修正：大きな淡い空き帯を廃止！
+  // 画面下端にピタッと寄り添う細く鮮やかなコンパクトリボン内に、
+  // 神さまの喜んだ顔が直径60pxの大きな高コントラストイラストで1枚ずつはっきり並んで溜まる！
+  // ============================================================================
+  const BADGE_BG_COLORS = [
+    '#ffbe0b', '#ff70a6', '#4cc9f0', '#70e000',
+    '#ff9770', '#9b5de5', '#00bbf9', '#ff5d8f'
+  ];
+
+  function drawBigHappyFaceCard(x, y, r, styleIdx) {
+    ctx.save();
+    ctx.translate(x, y);
+
+    const accent = BADGE_BG_COLORS[styleIdx % BADGE_BG_COLORS.length];
+
+    // くっきり浮き立つドロップシャドウ付き・鮮やかなカラーメダル枠（淡くて見えない問題を完全解消）
+    ctx.fillStyle = 'rgba(120, 75, 25, 0.22)';
+    ctx.beginPath();
+    ctx.arc(0, 3.5, r + 2, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.fillStyle = accent;
+    ctx.strokeStyle = '#ffffff';
+    ctx.lineWidth = 4;
+    ctx.beginPath();
+    ctx.arc(0, 0, r, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+
+    // 神さまの大きな丸顔
+    ctx.fillStyle = '#ffe2c6';
+    ctx.strokeStyle = '#d98a5f';
+    ctx.lineWidth = 2.2;
+    ctx.beginPath();
+    ctx.arc(0, 2, r * 0.78, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+
+    // 頭上の真っ白なミニ雲髪＆光輪
+    ctx.strokeStyle = '#ffe066';
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    ctx.ellipse(0, -r * 0.84, r * 0.38, r * 0.11, 0, 0, Math.PI * 2);
+    ctx.stroke();
+    drawPuffyCloud(0, -r * 0.62, r * 1.12, r * 0.44, '#ffffff');
+
+    // ほっぺの鮮やかなピンク
+    ctx.fillStyle = 'rgba(255, 95, 135, 0.6)';
+    ctx.beginPath();
+    ctx.arc(-r * 0.44, r * 0.08, r * 0.16, 0, Math.PI * 2);
+    ctx.arc(r * 0.44, r * 0.08, r * 0.16, 0, Math.PI * 2);
+    ctx.fill();
+
+    // バリエーション豊かな大きな喜び表情（1枚ずつ違いがはっきり分かる！）
+    ctx.strokeStyle = '#4a2e1b';
+    ctx.lineWidth = 3.2;
+    ctx.lineCap = 'round';
+    const mode = styleIdx % 4;
+    if (mode === 1) {
+      // ウインク＆ハート笑顔
+      ctx.beginPath();
+      ctx.arc(-r * 0.3, -r * 0.08, r * 0.17, Math.PI * 1.1, Math.PI * 1.9);
+      ctx.stroke();
+      ctx.fillStyle = '#e63946';
+      ctx.beginPath();
+      ctx.arc(r * 0.3, -r * 0.11, r * 0.15, 0, Math.PI * 2);
+      ctx.fill();
+    } else if (mode === 2) {
+      // キラキラ大喜び目
+      ctx.fillStyle = '#4a2e1b';
+      [-1, 1].forEach(d => {
+        ctx.beginPath();
+        ctx.arc(d * r * 0.3, -r * 0.11, r * 0.15, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = '#fff380';
+        ctx.beginPath();
+        ctx.arc(d * r * 0.3 - 2, -r * 0.14, r * 0.06, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = '#4a2e1b';
+      });
+    } else if (mode === 3) {
+      // ぷっくり鼻おさえ照れ笑い
+      [-1, 1].forEach(d => {
+        ctx.beginPath();
+        ctx.moveTo(d * r * 0.16, -r * 0.10);
+        ctx.lineTo(d * r * 0.42, -r * 0.18);
+        ctx.moveTo(d * r * 0.16, -r * 0.10);
+        ctx.lineTo(d * r * 0.42, -r * 0.02);
+        ctx.stroke();
+      });
+    } else {
+      // 満面にっこりアーチ目
+      [-1, 1].forEach(d => {
+        ctx.beginPath();
+        ctx.arc(d * r * 0.3, -r * 0.06, r * 0.18, Math.PI * 1.1, Math.PI * 1.9);
+        ctx.stroke();
+      });
+    }
+
+    // はっきり目立つ可愛いピンクの丸鼻
+    ctx.fillStyle = '#ff5d8f';
+    ctx.beginPath();
+    ctx.arc(0, r * 0.04, r * 0.18, 0, Math.PI * 2);
+    ctx.fill();
+
+    // 大きく開いた喜び口
+    ctx.fillStyle = '#d90429';
+    ctx.beginPath();
+    ctx.arc(0, r * 0.24, r * 0.30, 0, Math.PI);
+    ctx.closePath();
+    ctx.fill();
+
+    ctx.restore();
+  }
+
+  function drawBottomCollectionRibbon() {
+    // 画面の実際の最下端に合わせて細いリボンピルを配置（下に無駄な空き余白を作らず、溜まった顔の分だけ横に伸びる明るい帯！）
+    const barBottom = Math.min(LH + 40, Math.max(LH, viewBottomY));
+    const barTop = barBottom - RIBBON_H;
+    const centerY = barTop + RIBBON_H * 0.5;
+    const cardR = 29; // 直径58〜60pxの大きな顔イラスト！
+
+    const count = faceCollection.length;
+    const maxPillW = LW - 48;
+    const naturalStep = 68;
+    const step = count <= 1 ? naturalStep : Math.min(naturalStep, (maxPillW - 120) / (count - 1));
+    const pillW = Math.min(maxPillW, Math.max(150, 96 + (count - 1) * step + 48));
+    const pillX = 24;
+
+    ctx.save();
+
+    // 横幅いっぱいの空っぽ帯ではなく、溜まった顔の絵をぴったり明るく包んで伸びていくゴールデンパステル帯
+    ctx.fillStyle = 'rgba(255, 180, 50, 0.26)';
+    roundRectPath(ctx, pillX, barTop + 3, pillW + 4, RIBBON_H - 6, 34);
+    ctx.fill();
+
+    const ribGrad = ctx.createLinearGradient(0, barTop, 0, barBottom);
+    ribGrad.addColorStop(0, '#fffef7');
+    ribGrad.addColorStop(1, '#ffe999');
+    ctx.fillStyle = ribGrad;
+    ctx.strokeStyle = '#ffb703';
+    ctx.lineWidth = 4;
+    roundRectPath(ctx, pillX, barTop + 2, pillW, RIBBON_H - 8, 33);
+    ctx.fill();
+    ctx.stroke();
+
+    // 左端のキラキラ星クラウンエンブレム
+    ctx.save();
+    ctx.translate(pillX + 34, centerY - 2);
+    ctx.fillStyle = '#ff9f1c';
+    ctx.strokeStyle = '#ffffff';
+    ctx.lineWidth = 2.5;
+    ctx.beginPath();
+    for (let i = 0; i < 5; i++) {
+      const a = (i * Math.PI * 2) / 5 - Math.PI / 2;
+      const b = a + Math.PI / 5;
+      ctx.lineTo(Math.cos(a) * 20, Math.sin(a) * 20);
+      ctx.lineTo(Math.cos(b) * 9, Math.sin(b) * 9);
+    }
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+    ctx.restore();
+
+    // 溜まった神さまの喜び顔を大きな絵で1枚ずつくっきり並べて描画
+    faceCollection.forEach((fc, idx) => {
+      const fx = pillX + 86 + idx * step;
+      const fy = centerY - 2;
+      ctx.save();
+      ctx.translate(fx, fy);
+      ctx.scale(fc.pop, fc.pop);
+      drawBigHappyFaceCard(0, 0, cardR, fc.style);
+      ctx.restore();
+    });
+
+    // お世話成功時に神さまから下帯へ大きく飛んでいく新しい喜び顔カード
+    flyingFaces.forEach(ff => {
+      const targetX = pillX + 86 + Math.min(maxPillW - 120, faceCollection.length * step);
+      const targetY = centerY - 2;
+      const ease = 1 - Math.pow(1 - ff.t, 3);
+      const cx = lerp(ff.x, targetX, ease);
+      const cy = lerp(ff.y, targetY, ease) - Math.sin(ff.t * Math.PI) * 110;
+      const flyScale = 1.25 - 0.25 * ease;
+      ctx.save();
+      ctx.translate(cx, cy);
+      ctx.scale(flyScale, flyScale);
+      drawBigHappyFaceCard(0, 0, cardR, ff.style);
+      ctx.restore();
+    });
+
+    ctx.restore();
+  }
+
+  function drawOverlaysAndParticles() {
+    liquidDrops.forEach(d => {
+      ctx.fillStyle = d.color;
+      ctx.beginPath();
+      ctx.arc(d.x, d.y, d.r, 0, Math.PI * 2);
+      ctx.fill();
+    });
+
+    chainRings.forEach(r => {
+      ctx.save();
+      ctx.globalAlpha = Math.max(0, r.alpha);
+      ctx.strokeStyle = r.color;
+      ctx.lineWidth = 4;
+      ctx.beginPath();
+      ctx.arc(r.x, r.y, r.r, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.restore();
+    });
+
+    particles.forEach(p => {
+      ctx.save();
+      ctx.globalAlpha = Math.max(0, p.life / p.maxLife);
+      ctx.fillStyle = p.color;
+      ctx.translate(p.x, p.y);
+      if (p.star) {
+        ctx.beginPath();
+        for (let i = 0; i < 4; i++) {
+          const a = (i * Math.PI) / 2 + world.time * 4;
+          ctx.lineTo(Math.cos(a) * p.r * 1.6, Math.sin(a) * p.r * 1.6);
+          ctx.lineTo(Math.cos(a + Math.PI / 4) * p.r * 0.6, Math.sin(a + Math.PI / 4) * p.r * 0.6);
+        }
+        ctx.closePath();
+        ctx.fill();
+      } else {
+        ctx.beginPath();
+        ctx.arc(0, 0, p.r, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.restore();
+    });
+
+    if (world.fastForwardTimer > 0) {
+      ctx.save();
+      ctx.globalAlpha = Math.min(0.75, world.fastForwardTimer * 0.5);
+      ctx.translate(LW * 0.5, 175);
+      ctx.fillStyle = 'rgba(255, 250, 220, 0.85)';
+      ctx.strokeStyle = '#ffd166';
+      ctx.lineWidth = 6;
+      ctx.beginPath();
+      ctx.arc(0, 0, 52, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+      ctx.strokeStyle = '#ff7b54';
+      ctx.lineWidth = 5;
+      ctx.lineCap = 'round';
+      ctx.beginPath();
+      ctx.moveTo(0, 0);
+      ctx.lineTo(Math.cos(world.time * 18) * 36, Math.sin(world.time * 18) * 36);
+      ctx.moveTo(0, 0);
+      ctx.lineTo(Math.cos(world.time * 4) * 24, Math.sin(world.time * 4) * 24);
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    if (world.showTutorialHand && foods.length > 0 && world.time > 1.2) {
+      const f0 = foods[0];
+      const mouth = god.getMouthPos();
+      const t = (world.time * 0.65) % 1;
+      const hx = lerp(f0.x, mouth.x, t);
+      const hy = lerp(f0.y, mouth.y, t) - Math.sin(t * Math.PI) * 45;
+      ctx.save();
+      ctx.globalAlpha = Math.sin(t * Math.PI) * 0.85;
+      ctx.translate(hx + 12, hy + 16);
+      ctx.fillStyle = '#ffffff';
+      ctx.strokeStyle = '#8ecae6';
+      ctx.lineWidth = 3;
+      roundRectPath(ctx, -8, -26, 12, 22, 6);
+      ctx.fill();
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.arc(0, 0, 18, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+      ctx.restore();
+    }
+  }
+
+  function render() {
+    ctx.save();
+    ctx.scale(dpr, dpr);
+    ctx.translate(viewOffsetX, viewOffsetY);
+    ctx.scale(viewScale, viewScale);
+
+    // 1. 空・太陽・月・星・虹・きれいな塗りの背景雲・蝶々
+    drawSkyAndCelestials();
+
+    // 2. 左右の端の「小さく戻す渦巻き雲」ゾーン
+    drawShrinkCloudZones();
+
+    // 3. 大きくて気まぐれな神さま（重なり線のない美しい雲衣とおひげ）
+    drawGod();
+
+    // 4. シームレスな雲の大地・天井の雲・液体の染み痕跡・お花・一列に整列した天井の貼りつき山
+    drawFloorAndCeilingClouds();
+
+    // 5. 雲の上の家具・置物（12個）
+    furnitures.forEach(fu => {
+      ctx.save();
+      ctx.translate(fu.x, fu.y);
+      ctx.scale(fu.scale, fu.scale);
+      drawFurnitureGraphic(fu.kind, fu.ringPhase || 0);
+      ctx.restore();
+    });
+
+    // 6. 運べる食べ物（15種＋崩壊かけら）
+    foods.forEach(f => {
+      ctx.save();
+      ctx.translate(f.x, f.y);
+      ctx.rotate(f.rot);
+      const popScale = f.scale * f.spawnPop * (f.dragId !== null ? 1.12 : 1.0);
+      ctx.scale(popScale, popScale);
+      drawFoodGraphic(f.type, f.liquidLevel, f.rot);
+      if (f.scale > 1.55) {
+        ctx.strokeStyle = 'rgba(56, 182, 255, 0.6)';
+        ctx.lineWidth = 2.5;
+        ctx.setLineDash([6, 6]);
+        ctx.beginPath();
+        ctx.arc(0, 0, f.r + 7, world.time * 2, world.time * 2 + Math.PI * 2);
+        ctx.stroke();
+        ctx.setLineDash([]);
+      }
+      ctx.restore();
+    });
+
+    // 7. しずく・キラキラ・連鎖リング・早回し時計エフェクト
+    drawOverlaysAndParticles();
+
+    // 8. 最下部の細く明るい「喜んだ顔の大きな絵コレクション」リボン
+    drawBottomCollectionRibbon();
+
+    ctx.restore();
+  }
+
+  // ============================================================================
+  // ゲーム開始（開始画面なし・開いた瞬間から遊べる）
+  // ============================================================================
+  let lastTime = performance.now();
+  function loop(now) {
+    const dt = (now - lastTime) * 0.001;
+    lastTime = now;
+    update(dt);
+    render();
+    requestAnimationFrame(loop);
+  }
+  requestAnimationFrame(loop);
+})();
+</script>
+</body>
+</html>
