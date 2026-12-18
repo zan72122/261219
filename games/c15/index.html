@@ -1,0 +1,2716 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+<title>🔴</title>
+<style>
+  * {
+    box-sizing: border-box;
+    margin: 0;
+    padding: 0;
+    user-select: none;
+    -webkit-user-select: none;
+    -webkit-touch-callout: none;
+  }
+  html, body {
+    width: 100%;
+    height: 100%;
+    overflow: hidden;
+    background: #111;
+    touch-action: none;
+  }
+  canvas {
+    display: block;
+    width: 100vw;
+    height: 100vh;
+    touch-action: none;
+    cursor: pointer;
+  }
+</style>
+</head>
+<body>
+<canvas id="game"></canvas>
+<script>
+(() => {
+  'use strict';
+
+  const canvas = document.getElementById('game');
+  const ctx = canvas.getContext('2d');
+
+  const VW = 1280;
+  const VH = 800;
+  let scale = 1;
+  let offsetX = 0;
+  let offsetY = 0;
+  let dpr = 1;
+
+  function resize() {
+    dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const ww = window.innerWidth;
+    const wh = window.innerHeight;
+    canvas.width = Math.floor(ww * dpr);
+    canvas.height = Math.floor(wh * dpr);
+    scale = Math.min(ww / VW, wh / VH);
+    offsetX = (ww - VW * scale) * 0.5;
+    offsetY = (wh - VH * scale) * 0.5;
+  }
+  window.addEventListener('resize', resize);
+  resize();
+
+  function toVirtual(clientX, clientY) {
+    return {
+      x: (clientX - offsetX) / scale,
+      y: (clientY - offsetY) / scale
+    };
+  }
+
+  // ==================== WEB AUDIO SYNTHESIZER ====================
+  let audioCtx = null;
+  function ensureAudio() {
+    if (!audioCtx) {
+      const AC = window.AudioContext || window.webkitAudioContext;
+      if (AC) audioCtx = new AC();
+    }
+    if (audioCtx && audioCtx.state === 'suspended') {
+      audioCtx.resume();
+    }
+  }
+
+  function playTone(freq, endFreq, dur, type = 'sine', gainVal = 0.15, delay = 0) {
+    if (!audioCtx) return;
+    const t0 = audioCtx.currentTime + delay;
+    const osc = audioCtx.createOscillator();
+    const g = audioCtx.createGain();
+    osc.type = type;
+    osc.frequency.setValueAtTime(Math.max(20, freq), t0);
+    if (endFreq !== freq) {
+      osc.frequency.exponentialRampToValueAtTime(Math.max(20, endFreq), t0 + dur);
+    }
+    g.gain.setValueAtTime(0.0001, t0);
+    g.gain.linearRampToValueAtTime(gainVal, t0 + Math.min(0.02, dur * 0.25));
+    g.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
+    osc.connect(g);
+    g.connect(audioCtx.destination);
+    osc.start(t0);
+    osc.stop(t0 + dur + 0.02);
+  }
+
+  function playNoise(dur, gainVal = 0.12, filterFreq = 1200) {
+    if (!audioCtx) return;
+    const bufferSize = Math.floor(audioCtx.sampleRate * dur);
+    const buffer = audioCtx.createBuffer(1, bufferSize, audioCtx.sampleRate);
+    const data = buffer.getChannelData(0);
+    for (let i = 0; i < bufferSize; i++) {
+      data[i] = (Math.random() * 2 - 1) * (1 - i / bufferSize);
+    }
+    const noise = audioCtx.createBufferSource();
+    noise.buffer = buffer;
+    const filter = audioCtx.createBiquadFilter();
+    filter.type = 'bandpass';
+    filter.frequency.value = filterFreq;
+    const g = audioCtx.createGain();
+    g.gain.value = gainVal;
+    noise.connect(filter);
+    filter.connect(g);
+    g.connect(audioCtx.destination);
+    noise.start();
+  }
+
+  const SFX = {
+    press(combo) {
+      const base = 250 + Math.min(combo, 12) * 32;
+      playTone(175, 85, 0.11, 'triangle', 0.25);
+      playTone(base, base * 1.65, 0.15, 'sine', 0.18, 0.02);
+    },
+    robotGrumble(angerLvl) {
+      const f = 190 + angerLvl * 34;
+      playTone(f, f * 0.7, 0.13, 'sawtooth', 0.11, 0.03);
+      playTone(f * 1.28, f * 0.65, 0.15, 'square', 0.09, 0.14);
+      if (angerLvl >= 5) {
+        playTone(f * 1.65, f * 1.95, 0.12, 'sawtooth', 0.1, 0.25);
+      }
+    },
+    popItem() {
+      const f = 440 + Math.random() * 320;
+      playTone(f, f * 1.75, 0.12, 'sine', 0.11);
+    },
+    floorBounce() {
+      const f = 260 + Math.random() * 240;
+      playTone(f, f * 1.35, 0.07, 'triangle', 0.07);
+    },
+    chainMachine(idx) {
+      const base = 340 + idx * 65;
+      playTone(base, base * 1.7, 0.13, 'triangle', 0.11);
+      playTone(base * 1.4, base * 2.1, 0.12, 'sine', 0.09, 0.05);
+    },
+    obstacleDrop() {
+      playTone(230, 95, 0.17, 'square', 0.13);
+      playNoise(0.11, 0.11, 650);
+    },
+    obstacleClear() {
+      playTone(320, 780, 0.17, 'triangle', 0.15);
+      playNoise(0.09, 0.08, 1800);
+    },
+    starCollect() {
+      playTone(700, 1050, 0.11, 'sine', 0.11);
+      playTone(920, 1380, 0.14, 'sine', 0.11, 0.05);
+    },
+    faceUnlock() {
+      playTone(523, 659, 0.1, 'triangle', 0.13);
+      playTone(659, 784, 0.1, 'triangle', 0.13, 0.08);
+      playTone(784, 1046, 0.16, 'triangle', 0.14, 0.16);
+    },
+    unplug() {
+      playNoise(0.16, 0.22, 900);
+      playTone(500, 40, 0.6, 'sawtooth', 0.22, 0.04);
+      playTone(330, 34, 0.65, 'triangle', 0.2, 0.04);
+    },
+    plugIn() {
+      playTone(130, 280, 0.1, 'square', 0.14);
+      playTone(280, 560, 0.16, 'sine', 0.16, 0.09);
+      playTone(560, 880, 0.24, 'triangle', 0.16, 0.19);
+    },
+    decoySqueak() {
+      playTone(740, 490, 0.09, 'sine', 0.12);
+      playTone(510, 840, 0.09, 'sine', 0.11, 0.06);
+    },
+    darkSpark() {
+      playTone(900 + Math.random() * 500, 1500, 0.08, 'sine', 0.08);
+    }
+  };
+
+  // ==================== CONSTANTS ====================
+  // Fast stage progression: 6 presses per stage -> reaches Factory, Lab, Spaceship quickly!
+  const PRESSES_TO_UNPLUG = 6;
+  const MAX_FLOOR_PILE = 110;
+
+  // 12 types of pop-out items
+  const ITEM_TYPES = [
+    'duck', 'star', 'donut', 'plane', 'balloon', 'frog',
+    'note', 'rocket', 'crown', 'beachball', 'icecream', 'ufo'
+  ];
+
+  // 10 types of robot interferences, escalating across the 4 stages
+  const STAGE_INTERFERENCES = [
+    ['hand', 'box', 'run'],
+    ['box', 'run', 'lid', 'tape', 'magnet'],
+    ['lid', 'tape', 'magnet', 'smoke', 'balloons', 'hop'],
+    ['box', 'magnet', 'smoke', 'balloons', 'hop', 'decoys', 'run', 'lid']
+  ];
+
+  // 6 Machine Anchors per stage (covering Top-Left, Mid-Left, Top-Center, Top-Right, Mid-Right, Bottom-Foreground!)
+  const MACHINE_ANCHORS = [
+    // Stage 0: Morning Playroom
+    // 0:CuckooClock(UL), 1:GiantToaster(ML), 2:CeilingChute(TC), 3:GumballTower(UR), 4:ToyWasherDrum(MR), 5:RoboVacTrain(BottomFloor)
+    [
+      { x: 165, y: 185, ejectVx: 180, ejectVy: -220 },
+      { x: 155, y: 445, ejectVx: 210, ejectVy: -420 },
+      { x: 620, y: 105, ejectVx: 0, ejectVy: 160 },
+      { x: 1075, y: 205, ejectVx: -210, ejectVy: -180 },
+      { x: 1015, y: 450, ejectVx: -240, ejectVy: -360 },
+      { x: 840, y: 700, ejectVx: -120, ejectVy: -340 }
+    ],
+    // Stage 1: Daytime Factory
+    // 0:SteamWhistleBoiler(UL), 1:HydraulicGearPress(ML), 2:CeilingClawGantry(TC), 3:DualHopperFunnel(UR), 4:ConveyorAssembler(MR), 5:FloorForkliftCart(BottomFloor)
+    [
+      { x: 170, y: 190, ejectVx: 210, ejectVy: -200 },
+      { x: 160, y: 450, ejectVx: 230, ejectVy: -400 },
+      { x: 620, y: 115, ejectVx: 0, ejectVy: 180 },
+      { x: 1065, y: 195, ejectVx: -220, ejectVy: -160 },
+      { x: 1010, y: 465, ejectVx: -260, ejectVy: -350 },
+      { x: 830, y: 705, ejectVx: -140, ejectVy: -350 }
+    ],
+    // Stage 2: Evening Lab
+    // 0:TeslaCoilTower(UL), 1:BubblingFlaskSynth(ML), 2:CeilingPrismLaser(TC), 3:RadarScannerDish(UR), 4:CapsuleCentrifuge(MR), 5:FloorHoverCollector(BottomFloor)
+    [
+      { x: 175, y: 195, ejectVx: 200, ejectVy: -190 },
+      { x: 160, y: 460, ejectVx: 220, ejectVy: -420 },
+      { x: 620, y: 110, ejectVx: 0, ejectVy: 180 },
+      { x: 1065, y: 205, ejectVx: -220, ejectVy: -200 },
+      { x: 1015, y: 460, ejectVx: -240, ejectVy: -380 },
+      { x: 840, y: 700, ejectVx: -130, ejectVy: -350 }
+    ],
+    // Stage 3: Night Spaceship
+    // 0:PhotonTurretScreen(UL), 1:WarpCoreReactor(ML), 2:TractorBeamDome(TC), 3:AlienPodHatch(UR), 4:HoloPlanetLauncher(MR), 5:DeckRoverBot(BottomFloor)
+    [
+      { x: 175, y: 195, ejectVx: 210, ejectVy: -190 },
+      { x: 155, y: 445, ejectVx: 240, ejectVy: -400 },
+      { x: 620, y: 108, ejectVx: 0, ejectVy: 190 },
+      { x: 1065, y: 200, ejectVx: -220, ejectVy: -190 },
+      { x: 1015, y: 460, ejectVx: -250, ejectVy: -370 },
+      { x: 840, y: 705, ejectVx: -130, ejectVy: -350 }
+    ]
+  ];
+
+  // ==================== STATE ====================
+  const state = {
+    time: 0,
+    stage: 0,               // 0..3
+    stagePresses: 0,        // 0..6
+    totalStars: 0,          // Accumulating item 1: Anger Stars
+    unlockedFaces: [],      // Accumulating item 2: Robot Angry Face Collection (1..9)
+    combo: 0,
+    comboTimer: 0,
+    idleTimer: 0,
+    screenShake: 0,
+    phase: 'PLAY',          // 'PLAY', 'MARCH_OUTLET', 'UNPLUG_YANK', 'BLACKOUT', 'MARCH_BACK', 'STAGE_INTRO'
+    phaseTimer: 0,
+    plugPulled: false,
+    cordPlugX: 1185,
+    cordPlugY: 548,
+
+    btn: {
+      baseX: 620,
+      baseY: 500,
+      x: 620,
+      y: 500,
+      r: 88,
+      scale: 1,
+      pressDepth: 0,
+      glow: 0
+    },
+
+    robot: {
+      homeX: 380,
+      homeY: 490,
+      x: 380,
+      y: 490,
+      angerLevel: 0,
+      faceId: 0,
+      bounce: 0,
+      armWave: 0,
+      carryingBtn: false,
+      idleCycle: 0,
+      sirenAngle: 0,
+      sighDrop: 0
+    },
+
+    obstacle: {
+      type: 'none',
+      x: 620,
+      y: 500,
+      vx: 0,
+      vy: 0,
+      hp: 2,
+      dragging: false,
+      pointerId: null,
+      dragOffX: 0,
+      dragOffY: 0,
+      timer: 0,
+      tapeStrips: [1, 1, 1],
+      balloons: [],
+      smokePuffs: [],
+      decoys: [],
+      hopDir: 1
+    },
+
+    // 6 active machines per stage
+    machineEnergy: [0, 0, 0, 0, 0, 0],
+    machinePhase: [0, 1.1, 2.3, 3.4, 4.6, 5.8],
+    moverX: 840,
+
+    // Traveling chain energy pulses from button -> machines
+    chainPulses: [],
+
+    // Airborne items & persistent accumulated floor pile!
+    flyingItems: [],
+    floorPile: [],
+
+    particles: [],
+    pulseWaves: [],
+    uiFlyers: [],
+    darkSparks: [],
+    starPopAnim: 0
+  };
+
+  function getMachinePos(stage, idx) {
+    const base = MACHINE_ANCHORS[stage][idx];
+    if (idx === 5) {
+      return { x: state.moverX, y: base.y, ejectVx: base.ejectVx, ejectVy: base.ejectVy };
+    }
+    return base;
+  }
+
+  // ==================== COLLECTION HELPERS ====================
+  function unlockFace(faceId) {
+    if (faceId <= 0) return;
+    if (!state.unlockedFaces.includes(faceId)) {
+      state.unlockedFaces.push(faceId);
+      SFX.faceUnlock();
+      const targetIdx = state.unlockedFaces.length - 1;
+      state.uiFlyers.push({
+        kind: 'face',
+        faceId,
+        x: state.robot.x,
+        y: state.robot.y - 90,
+        tx: VW - 46 - targetIdx * 50,
+        ty: 44,
+        t: 0
+      });
+    }
+  }
+
+  function addAngerStar(fromX, fromY) {
+    state.uiFlyers.push({
+      kind: 'star',
+      x: fromX,
+      y: fromY,
+      tx: 84 + (state.totalStars % 12) * 22,
+      ty: 30 + Math.floor((state.totalStars % 36) / 12) * 22,
+      t: 0
+    });
+  }
+
+  // ==================== POP-OUT & FLOOR ACCUMULATION ====================
+  function spawnFlyingItem(x, y, customVx = null, customVy = null, scaleMul = 1) {
+    const type = ITEM_TYPES[Math.floor(Math.random() * ITEM_TYPES.length)];
+    const angle = -Math.PI * 0.5 + (Math.random() - 0.5) * 1.55;
+    const speed = 380 + Math.random() * 320;
+    const vx = customVx !== null ? customVx + (Math.random() - 0.5) * 190 : Math.cos(angle) * speed;
+    const vy = customVy !== null ? customVy + (Math.random() - 0.5) * 130 : Math.sin(angle) * speed - 110;
+
+    // Distribute landing spots richly across the entire bottom 1/3 floor (left, center, right, foreground!)
+    const targetGroundY = 602 + Math.random() * 162;
+
+    state.flyingItems.push({
+      type,
+      x,
+      y,
+      vx,
+      vy,
+      rot: (Math.random() - 0.5) * 0.6,
+      vrot: (Math.random() - 0.5) * 8,
+      scale: (0.68 + Math.random() * 0.36) * scaleMul,
+      hue: Math.floor(Math.random() * 360),
+      groundY: targetGroundY,
+      bounces: 0
+    });
+    SFX.popItem();
+  }
+
+  function settleItemOnFloor(it) {
+    if (state.floorPile.length >= MAX_FLOOR_PILE) {
+      const removed = state.floorPile.shift();
+      spawnSparks(removed.x, removed.y, '#FFE082', 5);
+    }
+    state.floorPile.push({
+      type: it.type,
+      x: Math.max(55, Math.min(VW - 55, it.x)),
+      y: it.groundY,
+      vx: 0,
+      vy: 0,
+      hopY: 0,
+      rot: Math.max(-0.55, Math.min(0.55, it.rot * 0.25)),
+      scale: it.scale,
+      hue: it.hue,
+      wobble: 1
+    });
+    // Keep depth-sorted so foreground piled items overlap naturally
+    state.floorPile.sort((a, b) => a.y - b.y);
+  }
+
+  function kickFloorPileNear(px, py, radius, power = 1) {
+    for (const item of state.floorPile) {
+      const dx = item.x - px;
+      const dy = (item.y - item.hopY) - py;
+      const d = Math.hypot(dx, dy);
+      if (d < radius) {
+        const push = (1 - d / radius) * power;
+        item.vx += (dx / (d || 1)) * 220 * push + (Math.random() - 0.5) * 80;
+        item.vy = -Math.max(120, 260 * push);
+        item.wobble = 1;
+      }
+    }
+  }
+
+  function triggerMachineChain(machineIdx, delaySec) {
+    const mPos = getMachinePos(state.stage, machineIdx);
+    state.chainPulses.push({
+      targetIdx: machineIdx,
+      sx: state.btn.x,
+      sy: state.btn.y + 20,
+      tx: mPos.x,
+      ty: mPos.y,
+      t: -delaySec * 2.5,
+      speed: 2.6,
+      color: ['#FFEA00', '#00E5FF', '#FF4081', '#76FF03', '#FF9100', '#E040FB'][machineIdx % 6]
+    });
+  }
+
+  function activateMachineBurst(idx) {
+    state.machineEnergy[idx] = Math.min(2.5, state.machineEnergy[idx] + 1.15);
+    const mPos = getMachinePos(state.stage, idx);
+    SFX.chainMachine(idx);
+    spawnSparks(mPos.x, mPos.y, '#FFF59D', 10);
+
+    // Every chained machine bursts out 1 to 2 items that rain onto the floor!
+    const count = state.combo >= 3 ? 2 : 1;
+    for (let c = 0; c < count; c++) {
+      spawnFlyingItem(
+        mPos.x + (Math.random() - 0.5) * 26,
+        mPos.y + (idx === 2 ? 25 : -18),
+        mPos.ejectVx,
+        mPos.ejectVy
+      );
+    }
+  }
+
+  function spawnSparks(x, y, color, count = 12) {
+    for (let i = 0; i < count; i++) {
+      const a = (Math.PI * 2 * i) / count + Math.random() * 0.4;
+      const sp = 90 + Math.random() * 260;
+      state.particles.push({
+        x,
+        y,
+        vx: Math.cos(a) * sp,
+        vy: Math.sin(a) * sp - 40,
+        r: 5 + Math.random() * 7,
+        color,
+        life: 0,
+        maxLife: 0.42 + Math.random() * 0.3
+      });
+    }
+  }
+
+  // ==================== INTERFERENCE SYSTEM ====================
+  function clearObstacle(withLaunch = true) {
+    const obs = state.obstacle;
+    if (obs.type === 'none') return;
+    if (withLaunch) {
+      SFX.obstacleClear();
+      spawnSparks(obs.x, obs.y, '#FFE066', 16);
+    }
+    state.robot.carryingBtn = false;
+    obs.type = 'none';
+    obs.dragging = false;
+    obs.pointerId = null;
+    state.btn.scale = 1;
+  }
+
+  function triggerInterference() {
+    if (state.phase !== 'PLAY') return;
+    if (state.stagePresses >= PRESSES_TO_UNPLUG) return;
+
+    const pool = STAGE_INTERFERENCES[state.stage];
+    const pick = pool[Math.floor(Math.random() * pool.length)];
+    const obs = state.obstacle;
+    clearObstacle(false);
+
+    obs.type = pick;
+    obs.x = state.btn.baseX;
+    obs.y = state.btn.baseY;
+    obs.vx = 0;
+    obs.vy = 0;
+    obs.dragging = false;
+    obs.pointerId = null;
+    obs.timer = 0;
+    obs.hp = 2;
+
+    SFX.obstacleDrop();
+
+    if (pick === 'box') {
+      obs.y = state.btn.baseY - 240;
+      obs.vy = 950;
+    } else if (pick === 'lid') {
+      obs.x = state.btn.baseX + 230;
+    } else if (pick === 'hand') {
+      obs.x = state.btn.x;
+      obs.y = state.btn.y - 18;
+    } else if (pick === 'tape') {
+      obs.tapeStrips = [1, 1, 1];
+      obs.hp = 3;
+    } else if (pick === 'smoke') {
+      obs.smokePuffs = [];
+      for (let i = 0; i < 7; i++) {
+        obs.smokePuffs.push({
+          ox: (Math.random() - 0.5) * 145,
+          oy: (Math.random() - 0.5) * 105,
+          r: 50 + Math.random() * 28,
+          alive: true
+        });
+      }
+    } else if (pick === 'balloons') {
+      obs.balloons = [
+        { ox: -52, oy: -140, color: '#FF5E7E', popped: false },
+        { ox: 0, oy: -160, color: '#4DD0E1', popped: false },
+        { ox: 52, oy: -140, color: '#FFD54F', popped: false }
+      ];
+      obs.hp = 3;
+    } else if (pick === 'magnet') {
+      obs.timer = 0;
+    } else if (pick === 'run') {
+      state.robot.carryingBtn = true;
+    } else if (pick === 'hop') {
+      state.btn.scale = 0.78;
+      obs.hopDir = Math.random() < 0.5 ? -1 : 1;
+    } else if (pick === 'decoys') {
+      obs.decoys = [];
+      const colors = ['#29B6F6', '#FFEE58', '#66BB6A', '#AB47BC'];
+      for (let i = 0; i < 4; i++) {
+        obs.decoys.push({
+          x: 430 + i * 135,
+          y: 445 + (i % 2) * 90,
+          vx: (Math.random() - 0.5) * 230,
+          vy: (Math.random() - 0.5) * 150,
+          color: colors[i],
+          r: 68
+        });
+      }
+      state.btn.x = 490 + Math.random() * 300;
+      state.btn.y = 435 + Math.random() * 120;
+    }
+  }
+
+  // ==================== BUTTON PRESS & VISIBLE CHAIN REACTION ====================
+  function pressRedButton(px, py) {
+    if (state.phase !== 'PLAY') return;
+
+    state.idleTimer = 0;
+    state.stagePresses++;
+    state.combo++;
+    state.comboTimer = 2.2;
+    state.btn.pressDepth = 1;
+    state.btn.glow = 1;
+    state.screenShake = Math.min(16, 4 + state.combo * 1.5);
+
+    // Escalate Robot Anger across 6 presses + stage offset so all 9 faces unlock swiftly!
+    const progress = state.stagePresses / PRESSES_TO_UNPLUG;
+    const rawFace = Math.min(9, Math.max(1, Math.ceil(progress * 6) + state.stage));
+    state.robot.angerLevel = Math.min(9, Math.ceil(progress * 9));
+    state.robot.faceId = rawFace;
+    state.robot.bounce = 1;
+
+    SFX.press(state.combo);
+    SFX.robotGrumble(state.robot.angerLevel);
+
+    addAngerStar(state.btn.x, state.btn.y - 40);
+    unlockFace(rawFace);
+
+    // Direct pop-out items from the Red Button itself
+    const directCount = state.combo >= 3 ? 3 : 2;
+    for (let i = 0; i < directCount; i++) {
+      spawnFlyingItem(state.btn.x + (Math.random() - 0.5) * 44, state.btn.y - 34);
+    }
+    spawnSparks(px || state.btn.x, py || state.btn.y, '#FF5252', 14);
+
+    // Shockwave bounces nearby accumulated toys on the floor!
+    state.pulseWaves.push({ x: state.btn.x, y: state.btn.y + 20, r: 40, alpha: 1 });
+    kickFloorPileNear(state.btn.x, state.btn.y + 95, 250, 0.75);
+
+    // Chain Reaction! Send glowing pulses along pipes to surrounding machines (left, top, right, bottom!)
+    const chainCount = Math.min(6, 2 + state.combo);
+    for (let m = 0; m < chainCount; m++) {
+      const mIdx = (state.stagePresses * 2 + m) % 6;
+      triggerMachineChain(mIdx, m * 0.08);
+    }
+
+    // Knock/clear active obstacle if tapped directly
+    const obs = state.obstacle;
+    if (obs.type !== 'none') {
+      obs.hp--;
+      if (obs.type === 'tape') {
+        const idx = obs.tapeStrips.findIndex(v => v > 0);
+        if (idx !== -1) obs.tapeStrips[idx] = 0;
+      } else if (obs.type === 'balloons') {
+        const b = obs.balloons.find(bl => !bl.popped);
+        if (b) {
+          b.popped = true;
+          spawnSparks(state.btn.x + b.ox, state.btn.y + b.oy, b.color, 10);
+        }
+      } else if (obs.type === 'smoke') {
+        let cleared = 0;
+        for (const p of obs.smokePuffs) {
+          if (p.alive && cleared < 4) { p.alive = false; cleared++; }
+        }
+      } else if (obs.type === 'hop') {
+        obs.hopDir *= -1;
+        state.btn.x = Math.max(360, Math.min(900, state.btn.x + obs.hopDir * 145));
+      }
+      if (obs.hp <= 0) {
+        clearObstacle(true);
+      }
+    }
+
+    // Check if Robot hits boiling point -> March to right outlet & unplug!
+    if (state.stagePresses >= PRESSES_TO_UNPLUG) {
+      clearObstacle(false);
+      state.robot.faceId = 9;
+      unlockFace(9);
+      state.phase = 'MARCH_OUTLET';
+      state.phaseTimer = 0;
+      return;
+    }
+
+    // Deploy interference right from the very first press so robot fights back immediately!
+    if (state.obstacle.type === 'none') {
+      triggerInterference();
+    }
+  }
+
+  // ==================== TOUCH / POINTER INPUT ====================
+  const activePointers = new Map();
+
+  canvas.addEventListener('pointerdown', (e) => {
+    e.preventDefault();
+    ensureAudio();
+    canvas.setPointerCapture(e.pointerId);
+    const p = toVirtual(e.clientX, e.clientY);
+    activePointers.set(e.pointerId, { startX: p.x, startY: p.y, x: p.x, y: p.y });
+    state.idleTimer = 0;
+
+    if (state.phase === 'BLACKOUT' || state.phase === 'MARCH_BACK') {
+      SFX.darkSpark();
+      for (let i = 0; i < 8; i++) {
+        const a = Math.random() * Math.PI * 2;
+        const sp = 50 + Math.random() * 140;
+        state.darkSparks.push({
+          x: p.x, y: p.y,
+          vx: Math.cos(a) * sp, vy: Math.sin(a) * sp,
+          life: 0, maxLife: 0.55
+        });
+      }
+      state.robot.bounce = 0.6;
+      return;
+    }
+
+    if (state.phase !== 'PLAY') return;
+
+    const obs = state.obstacle;
+    const btn = state.btn;
+
+    // Pop balloons
+    if (obs.type === 'balloons') {
+      for (const b of obs.balloons) {
+        if (!b.popped) {
+          const bx = btn.x + b.ox;
+          const by = btn.y + b.oy;
+          if (Math.hypot(p.x - bx, p.y - by) < 56) {
+            b.popped = true;
+            SFX.obstacleClear();
+            spawnSparks(bx, by, b.color, 12);
+            if (obs.balloons.every(bl => bl.popped)) clearObstacle(true);
+            return;
+          }
+        }
+      }
+    }
+
+    // Pop decoy buttons
+    if (obs.type === 'decoys') {
+      for (let i = obs.decoys.length - 1; i >= 0; i--) {
+        const d = obs.decoys[i];
+        if (Math.hypot(p.x - d.x, p.y - d.y) < d.r + 14) {
+          SFX.decoySqueak();
+          spawnSparks(d.x, d.y, d.color, 10);
+          obs.decoys.splice(i, 1);
+          if (obs.decoys.length === 0) clearObstacle(false);
+          return;
+        }
+      }
+    }
+
+    // Grab draggable obstacle
+    const draggableTypes = ['box', 'lid', 'hand', 'tape', 'smoke', 'magnet'];
+    if (draggableTypes.includes(obs.type)) {
+      if (Math.hypot(p.x - obs.x, p.y - obs.y) < 145 || Math.hypot(p.x - btn.x, p.y - btn.y) < btn.r * 1.35) {
+        obs.dragging = true;
+        obs.pointerId = e.pointerId;
+        obs.dragOffX = obs.x - p.x;
+        obs.dragOffY = obs.y - p.y;
+      }
+    }
+
+    // Red Button tap ALWAYS registers cleanly!
+    const effectiveR = btn.r * btn.scale * 1.36;
+    if (Math.hypot(p.x - btn.x, p.y - (btn.y - 10)) <= effectiveR) {
+      pressRedButton(p.x, p.y);
+      return;
+    }
+
+    // Tapping any of the 6 surrounding machines triggers it & pops out toys!
+    for (let m = 0; m < 6; m++) {
+      const ma = getMachinePos(state.stage, m);
+      if (Math.hypot(p.x - ma.x, p.y - ma.y) < 98) {
+        activateMachineBurst(m);
+        return;
+      }
+    }
+
+    // Tapping the robot makes it jump & grumble
+    if (Math.hypot(p.x - state.robot.x, p.y - (state.robot.y - 40)) < 105) {
+      state.robot.bounce = 0.9;
+      SFX.robotGrumble(Math.max(2, state.robot.angerLevel));
+      return;
+    }
+
+    // Tapping accumulated toys on the floor kicks them playfully!
+    if (p.y > 560) {
+      kickFloorPileNear(p.x, p.y, 130, 1.0);
+      SFX.floorBounce();
+    }
+  });
+
+  canvas.addEventListener('pointermove', (e) => {
+    const ptr = activePointers.get(e.pointerId);
+    if (!ptr) return;
+    const p = toVirtual(e.clientX, e.clientY);
+    const distMoved = Math.hypot(p.x - ptr.startX, p.y - ptr.startY);
+    ptr.x = p.x;
+    ptr.y = p.y;
+
+    const obs = state.obstacle;
+    if (state.phase === 'PLAY' && obs.dragging && obs.pointerId === e.pointerId) {
+      if (obs.type === 'box' || obs.type === 'lid' || obs.type === 'hand' || obs.type === 'magnet') {
+        obs.x = p.x + obs.dragOffX;
+        obs.y = p.y + obs.dragOffY;
+        if (Math.hypot(obs.x - state.btn.x, obs.y - state.btn.y) > 150) {
+          clearObstacle(true);
+        }
+      } else if (obs.type === 'tape') {
+        if (distMoved > 50) {
+          const idx = obs.tapeStrips.findIndex(v => v > 0);
+          if (idx !== -1) {
+            obs.tapeStrips[idx] = 0;
+            ptr.startX = p.x;
+            ptr.startY = p.y;
+            SFX.obstacleClear();
+            spawnSparks(p.x, p.y, '#FFD600', 8);
+          }
+          if (obs.tapeStrips.every(v => v === 0)) clearObstacle(true);
+        }
+      } else if (obs.type === 'smoke') {
+        for (const puff of obs.smokePuffs) {
+          if (puff.alive && Math.hypot(p.x - (state.btn.x + puff.ox), p.y - (state.btn.y + puff.oy)) < puff.r + 32) {
+            puff.alive = false;
+            spawnSparks(p.x, p.y, '#E0F7FA', 4);
+          }
+        }
+        if (obs.smokePuffs.every(pf => !pf.alive)) clearObstacle(true);
+      }
+    } else if (state.phase === 'PLAY' && p.y > 575) {
+      // Swiping finger through the accumulated floor toys swishes them around!
+      kickFloorPileNear(p.x, p.y, 75, 0.55);
+    }
+  });
+
+  function endPointer(e) {
+    activePointers.delete(e.pointerId);
+    const obs = state.obstacle;
+    if (obs.dragging && obs.pointerId === e.pointerId) {
+      obs.dragging = false;
+      obs.pointerId = null;
+    }
+  }
+  canvas.addEventListener('pointerup', endPointer);
+  canvas.addEventListener('pointercancel', endPointer);
+
+  // ==================== UPDATE LOOP ====================
+  let lastTime = performance.now();
+
+  function update(dt) {
+    state.time += dt;
+    state.screenShake = Math.max(0, state.screenShake - dt * 32);
+    state.starPopAnim = Math.max(0, state.starPopAnim - dt * 3.5);
+
+    const btn = state.btn;
+    btn.pressDepth = Math.max(0, btn.pressDepth - dt * 6.5);
+    btn.glow = Math.max(0, btn.glow - dt * 2.4);
+
+    const rob = state.robot;
+    rob.bounce = Math.max(0, rob.bounce - dt * 4);
+    rob.sirenAngle += dt * (4 + rob.angerLevel * 2.2);
+
+    if (state.combo > 0) {
+      state.comboTimer -= dt;
+      if (state.comboTimer <= 0) state.combo = 0;
+    }
+
+    // Update all 6 surrounding machines + foreground floor mover
+    for (let i = 0; i < 6; i++) {
+      state.machineEnergy[i] = Math.max(0, state.machineEnergy[i] - dt * 0.6);
+      state.machinePhase[i] += dt * (1.35 + state.machineEnergy[i] * 5.8);
+    }
+    const prevMoverX = state.moverX;
+    state.moverX = 650 + Math.sin(state.machinePhase[5] * 0.55) * 330;
+    // Foreground mover gently nudges floor toys as it patrols!
+    if (Math.abs(state.moverX - prevMoverX) > 0.5 && state.phase === 'PLAY') {
+      kickFloorPileNear(state.moverX, 705, 58, 0.25);
+    }
+
+    // Update traveling chain pulses along conduits
+    for (let i = state.chainPulses.length - 1; i >= 0; i--) {
+      const cp = state.chainPulses[i];
+      cp.t += dt * cp.speed;
+      if (cp.t >= 1) {
+        activateMachineBurst(cp.targetIdx);
+        state.chainPulses.splice(i, 1);
+      }
+    }
+
+    // Phase state machine (Snappy pacing so kids reach all 4 stages easily!)
+    if (state.phase === 'PLAY') {
+      state.idleTimer += dt;
+      updatePlayPhase(dt);
+    } else if (state.phase === 'MARCH_OUTLET') {
+      state.phaseTimer += dt;
+      btn.x += (btn.baseX - btn.x) * Math.min(1, dt * 8);
+      btn.y += (btn.baseY - btn.y) * Math.min(1, dt * 8);
+      const tx = 1095;
+      const ty = 538;
+      rob.x += (tx - rob.x) * Math.min(1, dt * 6.5);
+      rob.y = ty - Math.abs(Math.sin(state.time * 20)) * 18;
+      if (Math.abs(rob.x - tx) < 20 || state.phaseTimer > 0.9) {
+        state.phase = 'UNPLUG_YANK';
+        state.phaseTimer = 0;
+      }
+    } else if (state.phase === 'UNPLUG_YANK') {
+      state.phaseTimer += dt;
+      rob.x = 1095 - Math.sin(state.phaseTimer * 32) * 11;
+      if (state.phaseTimer >= 0.35 && !state.plugPulled) {
+        state.plugPulled = true;
+        state.cordPlugX = 1045;
+        state.cordPlugY = 582;
+        state.screenShake = 18;
+        SFX.unplug();
+        state.phase = 'BLACKOUT';
+        state.phaseTimer = 0;
+      }
+    } else if (state.phase === 'BLACKOUT') {
+      state.phaseTimer += dt;
+      if (state.phaseTimer >= 1.5) {
+        state.phase = 'MARCH_BACK';
+        state.phaseTimer = 0;
+        rob.sighDrop = 1;
+      }
+    } else if (state.phase === 'MARCH_BACK') {
+      state.phaseTimer += dt;
+      state.cordPlugX += (1185 - state.cordPlugX) * Math.min(1, dt * 7);
+      state.cordPlugY += (548 - state.cordPlugY) * Math.min(1, dt * 7);
+      if (state.phaseTimer >= 0.72) {
+        state.plugPulled = false;
+        state.cordPlugX = 1185;
+        state.cordPlugY = 548;
+        rob.sighDrop = 0;
+        // Advance to Next Stage! (Morning -> Factory -> Lab -> Spaceship)
+        state.stage = (state.stage + 1) % 4;
+        state.stagePresses = 0;
+        state.combo = 0;
+        rob.angerLevel = 0;
+        rob.faceId = 0;
+        SFX.plugIn();
+        spawnSparks(620, 360, '#FFF59D', 26);
+        // Celebrate stage change by making the accumulated floor pile do a joyful little hop!
+        for (const fp of state.floorPile) {
+          fp.vy = -(130 + Math.random() * 150);
+          fp.wobble = 1;
+        }
+        state.phase = 'STAGE_INTRO';
+        state.phaseTimer = 0;
+      }
+    } else if (state.phase === 'STAGE_INTRO') {
+      state.phaseTimer += dt;
+      rob.x += (rob.homeX - rob.x) * Math.min(1, dt * 7);
+      rob.y += (rob.homeY - rob.y) * Math.min(1, dt * 7);
+      if (state.phaseTimer >= 0.45) {
+        state.phase = 'PLAY';
+      }
+    }
+
+    // Update airborne items -> bounce & accumulate into floorPile!
+    for (let i = state.flyingItems.length - 1; i >= 0; i--) {
+      const it = state.flyingItems[i];
+      it.x += it.vx * dt;
+      it.y += it.vy * dt;
+      it.vy += 1050 * dt;
+      it.rot += it.vrot * dt;
+
+      if (it.x < 55) { it.x = 55; it.vx = Math.abs(it.vx) * 0.7; }
+      if (it.x > VW - 55) { it.x = VW - 55; it.vx = -Math.abs(it.vx) * 0.7; }
+
+      if (it.y >= it.groundY && it.vy > 0) {
+        it.y = it.groundY;
+        it.bounces++;
+        if (it.bounces >= 2 || Math.abs(it.vy) < 170) {
+          settleItemOnFloor(it);
+          state.flyingItems.splice(i, 1);
+        } else {
+          it.vy *= -0.44;
+          it.vx *= 0.65;
+          it.vrot *= 0.5;
+        }
+      }
+    }
+
+    // Update accumulated floor pile physics (hops & nudges)
+    for (const fp of state.floorPile) {
+      fp.wobble = Math.max(0, fp.wobble - dt * 2.8);
+      if (fp.vx !== 0 || fp.vy !== 0 || fp.hopY > 0) {
+        fp.x = Math.max(50, Math.min(VW - 50, fp.x + fp.vx * dt));
+        fp.vx *= Math.pow(0.08, dt);
+        fp.hopY -= fp.vy * dt;
+        fp.vy += 920 * dt;
+        if (fp.hopY <= 0) {
+          fp.hopY = 0;
+          fp.vy = 0;
+          if (Math.abs(fp.vx) < 8) fp.vx = 0;
+        }
+      }
+    }
+
+    // Update particles
+    for (let i = state.particles.length - 1; i >= 0; i--) {
+      const pt = state.particles[i];
+      pt.life += dt;
+      pt.x += pt.vx * dt;
+      pt.y += pt.vy * dt;
+      pt.vy += 420 * dt;
+      if (pt.life >= pt.maxLife) state.particles.splice(i, 1);
+    }
+
+    for (let i = state.pulseWaves.length - 1; i >= 0; i--) {
+      const pw = state.pulseWaves[i];
+      pw.r += dt * 820;
+      pw.alpha -= dt * 1.5;
+      if (pw.alpha <= 0) state.pulseWaves.splice(i, 1);
+    }
+
+    for (let i = state.uiFlyers.length - 1; i >= 0; i--) {
+      const fl = state.uiFlyers[i];
+      fl.t += dt * 2.4;
+      if (fl.t >= 1) {
+        if (fl.kind === 'star') {
+          state.totalStars++;
+          state.starPopAnim = 1;
+          SFX.starCollect();
+        }
+        state.uiFlyers.splice(i, 1);
+      }
+    }
+
+    for (let i = state.darkSparks.length - 1; i >= 0; i--) {
+      const ds = state.darkSparks[i];
+      ds.life += dt;
+      ds.x += ds.vx * dt;
+      ds.y += ds.vy * dt;
+      if (ds.life >= ds.maxLife) state.darkSparks.splice(i, 1);
+    }
+  }
+
+  function updatePlayPhase(dt) {
+    const obs = state.obstacle;
+    const btn = state.btn;
+    const rob = state.robot;
+    obs.timer += dt;
+
+    // Robot patrols both left and right sides of button when idle!
+    if (state.idleTimer > 1.8 && !rob.carryingBtn) {
+      rob.idleCycle += dt;
+      const mode = Math.floor(rob.idleCycle / 2.6) % 4;
+      if (mode === 0) {
+        rob.x += (rob.homeX - rob.x) * Math.min(1, dt * 4);
+        rob.armWave = Math.sin(state.time * 9) * 0.6;
+      } else if (mode === 1) {
+        rob.x += ((btn.x - 175) - rob.x) * Math.min(1, dt * 3.2);
+        rob.armWave = 0;
+      } else if (mode === 2) {
+        // Patrol over to the right side to inspect right machines & button!
+        rob.x += ((btn.x + 195) - rob.x) * Math.min(1, dt * 2.8);
+        rob.armWave = Math.sin(state.time * 6) * 0.4;
+      } else {
+        rob.x += ((rob.homeX - 40) - rob.x) * Math.min(1, dt * 3.2);
+        rob.armWave = Math.sin(state.time * 5) * 0.25;
+      }
+      rob.y = rob.homeY + Math.sin(state.time * 3.5) * 6;
+    } else if (!rob.carryingBtn) {
+      rob.x += (rob.homeX - rob.x) * Math.min(1, dt * 5);
+      rob.y = rob.homeY - Math.abs(Math.sin(state.time * (4 + rob.angerLevel))) * (rob.angerLevel * 1.8);
+      rob.armWave = Math.sin(state.time * (8 + rob.angerLevel * 2)) * 0.8;
+    }
+
+    if (obs.type === 'none') {
+      btn.x += (btn.baseX - btn.x) * Math.min(1, dt * 7);
+      btn.y += (btn.baseY - btn.y) * Math.min(1, dt * 7);
+      btn.scale += (1 - btn.scale) * Math.min(1, dt * 8);
+    } else if (obs.type === 'box') {
+      btn.x += (btn.baseX - btn.x) * Math.min(1, dt * 7);
+      btn.y += (btn.baseY - btn.y) * Math.min(1, dt * 7);
+      if (!obs.dragging) {
+        if (obs.y < btn.y - 10) {
+          obs.y = Math.min(btn.y - 6, obs.y + obs.vy * dt);
+        } else {
+          obs.x += (btn.x - obs.x) * Math.min(1, dt * 8);
+          obs.y += ((btn.y - 6) - obs.y) * Math.min(1, dt * 8);
+        }
+      }
+    } else if (obs.type === 'lid') {
+      btn.x += (btn.baseX - btn.x) * Math.min(1, dt * 7);
+      btn.y += (btn.baseY - btn.y) * Math.min(1, dt * 7);
+      if (!obs.dragging) {
+        obs.x += (btn.x - obs.x) * Math.min(1, dt * 7);
+        obs.y += (btn.y - obs.y) * Math.min(1, dt * 7);
+      }
+    } else if (obs.type === 'hand') {
+      btn.x += (btn.baseX - btn.x) * Math.min(1, dt * 7);
+      btn.y += (btn.baseY - btn.y) * Math.min(1, dt * 7);
+      if (!obs.dragging) {
+        obs.x += (btn.x - obs.x) * Math.min(1, dt * 10);
+        obs.y += ((btn.y - 18) - obs.y) * Math.min(1, dt * 10);
+      }
+    } else if (obs.type === 'run') {
+      const targetX = 620 + Math.sin(obs.timer * 2.5) * 290;
+      const targetY = 495 + Math.cos(obs.timer * 5.0) * 24;
+      btn.x += (targetX - btn.x) * Math.min(1, dt * 8);
+      btn.y += (targetY - btn.y) * Math.min(1, dt * 8);
+      rob.x = btn.x - 95;
+      rob.y = btn.y - 10 - Math.abs(Math.sin(obs.timer * 12)) * 16;
+    } else if (obs.type === 'balloons') {
+      const aliveCount = obs.balloons.filter(b => !b.popped).length;
+      const targetY = 255 + (3 - aliveCount) * 72 + Math.sin(obs.timer * 3) * 20;
+      const targetX = 620 + Math.sin(obs.timer * 1.8) * 180;
+      btn.x += (targetX - btn.x) * Math.min(1, dt * 4);
+      btn.y += (targetY - btn.y) * Math.min(1, dt * 4);
+    } else if (obs.type === 'magnet') {
+      if (!obs.dragging) {
+        const swingX = 620 + Math.sin(obs.timer * 2.7) * 240;
+        const swingY = 340 + Math.abs(Math.cos(obs.timer * 2.7)) * 60;
+        obs.x = swingX;
+        obs.y = swingY - 92;
+        btn.x += (swingX - btn.x) * Math.min(1, dt * 9);
+        btn.y += (swingY - btn.y) * Math.min(1, dt * 9);
+      }
+    } else if (obs.type === 'hop') {
+      btn.scale += (0.78 - btn.scale) * Math.min(1, dt * 8);
+      const hopY = btn.baseY - Math.abs(Math.sin(obs.timer * 6.5)) * 45;
+      btn.y += (hopY - btn.y) * Math.min(1, dt * 10);
+      if (Math.sin(obs.timer * 3.4) > 0.92) {
+        btn.x = 400 + ((Math.sin(obs.timer * 7.3) + 1) * 0.5) * 440;
+      }
+    } else if (obs.type === 'decoys') {
+      btn.x += Math.sin(obs.timer * 2.4) * 110 * dt;
+      btn.y += Math.cos(obs.timer * 2.9) * 70 * dt;
+      for (const d of obs.decoys) {
+        d.x += d.vx * dt;
+        d.y += d.vy * dt;
+        if (d.x < 350 || d.x > 910) d.vx *= -1;
+        if (d.y < 350 || d.y > 590) d.vy *= -1;
+      }
+    }
+  }
+
+  // ==================== DRAWING HELPERS ====================
+  function roundRect(x, y, w, h, r) {
+    const rr = Math.min(r, w * 0.5, h * 0.5);
+    ctx.beginPath();
+    ctx.moveTo(x + rr, y);
+    ctx.arcTo(x + w, y, x + w, y + h, rr);
+    ctx.arcTo(x + w, y + h, x, y + h, rr);
+    ctx.arcTo(x, y + h, x, y, rr);
+    ctx.arcTo(x, y, x + w, y, rr);
+    ctx.closePath();
+  }
+
+  function drawStarShape(cx, cy, spikes, outerR, innerR, rot = -Math.PI / 2) {
+    ctx.beginPath();
+    for (let i = 0; i < spikes * 2; i++) {
+      const r = i % 2 === 0 ? outerR : innerR;
+      const a = rot + (i * Math.PI) / spikes;
+      const x = cx + Math.cos(a) * r;
+      const y = cy + Math.sin(a) * r;
+      if (i === 0) ctx.moveTo(x, y);
+      else ctx.lineTo(x, y);
+    }
+    ctx.closePath();
+  }
+
+  function drawGearWheel(gx, gy, r, teeth, rot, col, holeCol) {
+    ctx.save();
+    ctx.translate(gx, gy);
+    ctx.rotate(rot);
+    ctx.fillStyle = col;
+    for (let i = 0; i < teeth; i++) {
+      ctx.rotate((Math.PI * 2) / teeth);
+      ctx.fillRect(-r * 0.2, -r - r * 0.26, r * 0.4, r * 0.34);
+    }
+    ctx.beginPath();
+    ctx.arc(0, 0, r, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = holeCol;
+    ctx.beginPath();
+    ctx.arc(0, 0, r * 0.36, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+  }
+
+  // ==================== CHAIN REACTION CONDUIT PIPES & PULSES ====================
+  function drawChainConduits() {
+    const bx = state.btn.baseX;
+    const by = state.btn.baseY + 28;
+    const pipeStyle = [
+      { outer: '#CFD8DC', glow: '#FFB300' },
+      { outer: '#546E7A', glow: '#FFEA00' },
+      { outer: '#512DA8', glow: '#00E5FF' },
+      { outer: '#1C3144', glow: '#64FFDA' }
+    ][state.stage];
+
+    for (let i = 0; i < 6; i++) {
+      const mp = getMachinePos(state.stage, i);
+      const midX = (bx + mp.x) * 0.5;
+      const midY = i === 2 ? 260 : (i === 5 ? 640 : by + 20);
+
+      ctx.strokeStyle = pipeStyle.outer;
+      ctx.lineWidth = 11;
+      ctx.lineCap = 'round';
+      ctx.beginPath();
+      ctx.moveTo(bx, by);
+      ctx.quadraticCurveTo(midX, midY, mp.x, mp.y);
+      ctx.stroke();
+
+      if (state.machineEnergy[i] > 0.1) {
+        ctx.strokeStyle = pipeStyle.glow;
+        ctx.lineWidth = 5;
+        ctx.globalAlpha = Math.min(1, state.machineEnergy[i] * 0.7);
+        ctx.stroke();
+        ctx.globalAlpha = 1;
+      }
+    }
+
+    // Draw bright energy orbs shooting from button -> machines!
+    for (const cp of state.chainPulses) {
+      if (cp.t < 0 || cp.t > 1) continue;
+      const mp = getMachinePos(state.stage, cp.targetIdx);
+      const midX = (bx + mp.x) * 0.5;
+      const midY = cp.targetIdx === 2 ? 260 : (cp.targetIdx === 5 ? 640 : by + 20);
+      const u = 1 - cp.t;
+      const px = u * u * bx + 2 * u * cp.t * midX + cp.t * cp.t * mp.x;
+      const py = u * u * by + 2 * u * cp.t * midY + cp.t * cp.t * mp.y;
+
+      ctx.fillStyle = '#FFFFFF';
+      ctx.beginPath();
+      ctx.arc(px, py, 14, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = cp.color;
+      ctx.beginPath();
+      ctx.arc(px, py, 9, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  }
+
+  // ==================== 4 HIGH-DENSITY STAGES & 24 MACHINES ====================
+  function drawStageBackgroundAndMidground() {
+    const st = state.stage;
+    const t = state.time;
+
+    if (st === 0) {
+      // ================= STAGE 0: SUNNY MORNING WHITE PLAYROOM =================
+      const wallGrad = ctx.createLinearGradient(0, 0, 0, 540);
+      wallGrad.addColorStop(0, '#FFFDF9');
+      wallGrad.addColorStop(1, '#E6F2FA');
+      ctx.fillStyle = wallGrad;
+      ctx.fillRect(-300, -200, VW + 600, 740);
+
+      // Upper ceiling beam & cheerful garland across entire top wall
+      ctx.fillStyle = '#D7CCC8';
+      ctx.fillRect(-200, 0, VW + 400, 34);
+      const flagCols = ['#FF8A80', '#FFD54F', '#80D8FF', '#A5D6A7', '#CE93D8'];
+      for (let side = 0; side < 2; side++) {
+        const sx = side === 0 ? 40 : 730;
+        const ex = side === 0 ? 510 : 1240;
+        ctx.strokeStyle = '#BCAAA4';
+        ctx.lineWidth = 3;
+        ctx.beginPath();
+        ctx.moveTo(sx, 32);
+        ctx.quadraticCurveTo((sx + ex) * 0.5, 92, ex, 32);
+        ctx.stroke();
+        for (let f = 0; f < 6; f++) {
+          const u = (f + 0.5) / 6;
+          const fx = sx + (ex - sx) * u;
+          const fy = 34 + Math.sin(u * Math.PI) * 32;
+          ctx.fillStyle = flagCols[(f + side * 2) % 5];
+          ctx.beginPath();
+          ctx.moveTo(fx - 15, fy); ctx.lineTo(fx + 15, fy);
+          ctx.lineTo(fx, fy + 28 + Math.sin(t * 3 + f) * 3);
+          ctx.closePath();
+          ctx.fill();
+        }
+      }
+
+      // Wainscoting lower wall paneling
+      ctx.fillStyle = '#DCEBF7';
+      ctx.fillRect(-200, 390, VW + 400, 150);
+      ctx.fillStyle = '#FFFFFF';
+      ctx.fillRect(-200, 382, VW + 400, 10);
+
+      // Warm wooden plank floor (y: 540..800)
+      ctx.fillStyle = '#E6CFAF';
+      ctx.fillRect(-300, 540, VW + 600, 400);
+      ctx.strokeStyle = '#D3B690';
+      ctx.lineWidth = 2;
+      for (let fy = 575; fy < 800; fy += 42) {
+        ctx.beginPath(); ctx.moveTo(-200, fy); ctx.lineTo(VW + 200, fy); ctx.stroke();
+      }
+
+      // Large Center + Foreground Play Rug & Wooden Train Track across bottom 1/3 floor!
+      ctx.fillStyle = '#FFCDD2';
+      ctx.beginPath();
+      ctx.ellipse(620, 650, 470, 96, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = '#FFF9C4';
+      ctx.lineWidth = 10;
+      ctx.stroke();
+
+      // Foreground oval train track rail across bottom floor
+      ctx.strokeStyle = '#A1887F';
+      ctx.lineWidth = 14;
+      ctx.beginPath();
+      ctx.moveTo(150, 712); ctx.lineTo(1130, 712);
+      ctx.stroke();
+      ctx.strokeStyle = '#8D6E63';
+      ctx.lineWidth = 5;
+      for (let tx = 170; tx <= 1110; tx += 32) {
+        ctx.beginPath(); ctx.moveTo(tx, 700); ctx.lineTo(tx, 724); ctx.stroke();
+      }
+
+      // Center Upper Sunny Window (x:430..810, y:145..345)
+      roundRect(435, 155, 370, 195, 18);
+      ctx.fillStyle = '#81D4FA';
+      ctx.fill();
+      ctx.save();
+      ctx.clip();
+      ctx.fillStyle = '#FFF59D';
+      ctx.beginPath();
+      ctx.arc(740, 205, 38 + Math.sin(t * 2) * 3, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = '#A5D6A7';
+      ctx.beginPath();
+      ctx.ellipse(540, 355, 180, 50, 0, 0, Math.PI * 2);
+      ctx.ellipse(730, 355, 160, 45, 0, 0, Math.PI * 2);
+      ctx.fill();
+      const cx1 = 440 + ((t * 22) % 360);
+      ctx.fillStyle = 'rgba(255,255,255,0.92)';
+      ctx.beginPath();
+      ctx.arc(cx1, 225, 22, 0, Math.PI * 2);
+      ctx.arc(cx1 + 22, 220, 28, 0, Math.PI * 2);
+      ctx.arc(cx1 + 44, 226, 20, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+      ctx.strokeStyle = '#FFFFFF';
+      ctx.lineWidth = 11;
+      roundRect(435, 155, 370, 195, 18);
+      ctx.stroke();
+
+      // Left Upper Wall Bookshelf & Toys (x:260..410, y:120..340)
+      roundRect(275, 195, 135, 16, 6);
+      ctx.fillStyle = '#BCAAA4';
+      ctx.fill();
+      const bCols = ['#EF5350', '#42A5F5', '#FFCA28', '#66BB6A'];
+      for (let b = 0; b < 4; b++) {
+        roundRect(288 + b * 22, 145 + (b % 2) * 8, 19, 50 - (b % 2) * 8, 3);
+        ctx.fillStyle = bCols[b];
+        ctx.fill();
+      }
+      // Framed Cat & Bear Pictures
+      for (let p = 0; p < 2; p++) {
+        ctx.save();
+        ctx.translate(310 + p * 72, 285);
+        ctx.rotate(Math.sin(t * 1.6 + p) * 0.04 + state.screenShake * 0.015);
+        roundRect(-28, -32, 56, 64, 8);
+        ctx.fillStyle = p === 0 ? '#FFE0B2' : '#E1F5FE';
+        ctx.fill();
+        ctx.strokeStyle = '#A1887F';
+        ctx.lineWidth = 5;
+        ctx.stroke();
+        ctx.fillStyle = p === 0 ? '#FF8A65' : '#8D6E63';
+        ctx.beginPath();
+        ctx.arc(0, 4, 15, 0, Math.PI * 2);
+        ctx.arc(-11, -10, 6, 0, Math.PI * 2);
+        ctx.arc(11, -10, 6, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.restore();
+      }
+
+      // Right Upper Wall Shelf, Toy Train Display & Hanging Mobile (x:835..985)
+      roundRect(835, 225, 155, 16, 6);
+      ctx.fillStyle = '#BCAAA4';
+      ctx.fill();
+      // Toy blocks & mini teddy on right shelf
+      roundRect(850, 185, 38, 40, 6); ctx.fillStyle = '#FF7043'; ctx.fill();
+      roundRect(894, 192, 34, 33, 6); ctx.fillStyle = '#29B6F6'; ctx.fill();
+      roundRect(868, 152, 34, 33, 6); ctx.fillStyle = '#FFEE58'; ctx.fill();
+      ctx.fillStyle = '#A1887F';
+      ctx.beginPath(); ctx.arc(955, 202, 20, 0, Math.PI * 2); ctx.arc(955, 176, 14, 0, Math.PI * 2); ctx.fill();
+
+      // Right Tall Storage Cabinet & Potted Plant (x:1125..1235)
+      roundRect(1135, 250, 95, 290, 12);
+      ctx.fillStyle = '#B3E5FC';
+      ctx.fill();
+      ctx.strokeStyle = '#81D4FA';
+      ctx.lineWidth = 5;
+      ctx.stroke();
+      for (let dr = 0; dr < 3; dr++) {
+        roundRect(1148, 270 + dr * 72, 68, 56, 8);
+        ctx.fillStyle = '#FFF';
+        ctx.fill();
+        ctx.fillStyle = '#FFB74D';
+        ctx.beginPath(); ctx.arc(1182, 298 + dr * 72, 6, 0, Math.PI * 2); ctx.fill();
+      }
+
+      drawChainConduits();
+
+      // --- 6 ACTIVE MORNING MACHINES ---
+      // M0 (UL): Cuckoo Wall Clock (165, 185)
+      drawMorningClock(165, 185, state.machinePhase[0], state.machineEnergy[0]);
+      // M1 (ML): Kitchen Counter + Giant Pop-up Toaster (155, 445)
+      roundRect(72, 465, 170, 105, 14);
+      ctx.fillStyle = '#90CAF9'; ctx.fill();
+      drawMorningToaster(155, 440, state.machinePhase[1], state.machineEnergy[1]);
+      // M2 (TC): Ceiling Confetti & Toy Chute Bell (620, 105)
+      drawMorningCeilingChute(620, 82, state.machinePhase[2], state.machineEnergy[2]);
+      // M3 (UR): Giant Gumball Capsule Dispenser Tower on Right! (1075, 205)
+      drawMorningGumballTower(1075, 215, state.machinePhase[3], state.machineEnergy[3]);
+      // M4 (MR): Right-side Bouncy Bubble Toy-Spin Drum Machine! (1015, 450)
+      drawMorningToyDrum(1015, 465, state.machinePhase[4], state.machineEnergy[4]);
+
+    } else if (st === 1) {
+      // ================= STAGE 1: DAYTIME BRICK & STEEL TOY FACTORY =================
+      const bg = ctx.createLinearGradient(0, 0, 0, 540);
+      bg.addColorStop(0, '#D88C6A');
+      bg.addColorStop(1, '#A95C42');
+      ctx.fillStyle = bg;
+      ctx.fillRect(-300, -200, VW + 600, 740);
+
+      // Brick pattern across upper & mid walls
+      ctx.fillStyle = 'rgba(90, 35, 20, 0.16)';
+      for (let by = 60; by < 520; by += 36) {
+        const shift = (Math.floor(by / 36) % 2) * 36;
+        for (let bx = -60 + shift; bx < VW + 60; bx += 72) {
+          ctx.fillRect(bx, by, 64, 28);
+        }
+      }
+
+      // Heavy Steel Ceiling I-Beam Girder + Rotating Overhead Factory Cogs!
+      ctx.fillStyle = '#37474F';
+      ctx.fillRect(-200, 0, VW + 400, 56);
+      drawGearWheel(330, 62, 46, 10, t * 1.1, '#FFB74D', '#37474F');
+      drawGearWheel(412, 68, 32, 8, -t * 1.6, '#CFD8DC', '#37474F');
+      drawGearWheel(895, 62, 48, 10, -t * 1.2, '#FFD54F', '#37474F');
+      drawGearWheel(978, 68, 32, 8, t * 1.7, '#4DD0E1', '#37474F');
+
+      // Clerestory arched factory windows across upper wall
+      for (let w = 0; w < 3; w++) {
+        const wx = 395 + w * 160;
+        roundRect(wx, 145, 130, 175, 65);
+        ctx.fillStyle = '#FFF3E0';
+        ctx.fill();
+        ctx.strokeStyle = '#37474F';
+        ctx.lineWidth = 9;
+        ctx.stroke();
+        ctx.beginPath();
+        ctx.moveTo(wx + 65, 145); ctx.lineTo(wx + 65, 320);
+        ctx.moveTo(wx, 235); ctx.lineTo(wx + 130, 235);
+        ctx.stroke();
+      }
+
+      // Steel Factory Floor + Yellow Hazard Curb + Foreground Roller Track
+      ctx.fillStyle = '#455A64';
+      ctx.fillRect(-300, 540, VW + 600, 400);
+      for (let sx = -200; sx < VW + 200; sx += 48) {
+        ctx.fillStyle = (Math.floor(sx / 48) % 2 === 0) ? '#FDD835' : '#263238';
+        ctx.fillRect(sx, 540, 48, 18);
+      }
+      // Diamond plate floor grates across bottom 1/3
+      ctx.fillStyle = '#546E7A';
+      for (let gx = 80; gx < 1200; gx += 185) {
+        roundRect(gx, 600, 150, 72, 10);
+        ctx.fill();
+      }
+      // Foreground factory rail track
+      ctx.fillStyle = '#263238';
+      ctx.fillRect(110, 710, 1060, 18);
+
+      // Wall Pressure Gauges & Copper Pipes
+      ctx.strokeStyle = '#FF8A65';
+      ctx.lineWidth = 14;
+      ctx.beginPath();
+      ctx.moveTo(0, 355); ctx.lineTo(1280, 355);
+      ctx.stroke();
+      for (let g = 0; g < 4; g++) {
+        const gx = 325 + g * 205;
+        ctx.fillStyle = '#FFF';
+        ctx.beginPath(); ctx.arc(gx, 355, 26, 0, Math.PI * 2); ctx.fill();
+        ctx.strokeStyle = '#37474F'; ctx.lineWidth = 6; ctx.stroke();
+        const ang = -1.3 + Math.sin(t * (3 + g)) * 1.1 + state.combo * 0.25;
+        ctx.strokeStyle = '#D32F2F'; ctx.lineWidth = 3.5;
+        ctx.beginPath(); ctx.moveTo(gx, 355); ctx.lineTo(gx + Math.cos(ang) * 18, 355 + Math.sin(ang) * 18); ctx.stroke();
+      }
+
+      drawChainConduits();
+
+      // --- 6 ACTIVE FACTORY MACHINES ---
+      // M0 (UL): Steam Whistle Boiler Tank (170, 190)
+      drawFactorySteamBoiler(170, 200, state.machinePhase[0], state.machineEnergy[0]);
+      // M1 (ML): Heavy Hydraulic Gear Press (160, 450)
+      drawFactoryGearPress(160, 455, state.machinePhase[1], state.machineEnergy[1]);
+      // M2 (TC): Overhead Ceiling Claw Gantry (620, 115)
+      drawFactoryCeilingClaw(620, 95, state.machinePhase[2], state.machineEnergy[2]);
+      // M3 (UR): Right Upper Dual Sorting Hopper Funnel (1065, 195)
+      drawFactoryHopper(1065, 205, state.machinePhase[3], state.machineEnergy[3]);
+      // M4 (MR): Right Big Conveyor Belt & Stamper Machine (1010, 465)
+      drawFactoryConveyor(1005, 485, state.machinePhase[4], state.machineEnergy[4]);
+
+    } else if (st === 2) {
+      // ================= STAGE 2: EVENING NEON-SUNSET SCIENCE LAB =================
+      const bg = ctx.createLinearGradient(0, 0, 0, 540);
+      bg.addColorStop(0, '#311B92');
+      bg.addColorStop(1, '#673AB7');
+      ctx.fillStyle = bg;
+      ctx.fillRect(-300, -200, VW + 600, 740);
+
+      // Overhead glowing cyan plasma conduits across top ceiling
+      ctx.fillStyle = '#1A0E4E';
+      ctx.fillRect(-200, 0, VW + 400, 52);
+      for (let pt = 0; pt < 6; pt++) {
+        const px = 95 + pt * 205;
+        roundRect(px, 14, 155, 22, 11);
+        ctx.fillStyle = Math.sin(t * 5 + pt) > 0 ? '#00E5FF' : '#7C4DFF';
+        ctx.fill();
+      }
+
+      // Panoramic Golden-Crimson Sunset Dome Window (x:380..860, y:140..345)
+      roundRect(385, 145, 470, 195, 36);
+      const sunG = ctx.createLinearGradient(385, 145, 385, 340);
+      sunG.addColorStop(0, '#FF5722');
+      sunG.addColorStop(0.55, '#FFA000');
+      sunG.addColorStop(1, '#FFEE58');
+      ctx.fillStyle = sunG;
+      ctx.fill();
+      ctx.save();
+      ctx.clip();
+      ctx.fillStyle = '#FF1744';
+      ctx.beginPath(); ctx.arc(620, 310, 82, 0, Math.PI * 2); ctx.fill();
+      // City/lab silhouette & flying birds
+      ctx.fillStyle = '#4A148C';
+      ctx.fillRect(385, 312, 470, 35);
+      ctx.strokeStyle = '#3E2723'; ctx.lineWidth = 3;
+      for (let b = 0; b < 4; b++) {
+        const bx = 405 + ((t * 38 + b * 105) % 430);
+        const by = 185 + (b % 2) * 26 + Math.sin(t * 5 + b) * 6;
+        ctx.beginPath();
+        ctx.moveTo(bx - 10, by); ctx.quadraticCurveTo(bx - 4, by - 8, bx, by);
+        ctx.quadraticCurveTo(bx + 4, by - 8, bx + 10, by); ctx.stroke();
+      }
+      ctx.restore();
+      ctx.strokeStyle = '#B388FF';
+      ctx.lineWidth = 10;
+      roundRect(385, 145, 470, 195, 36);
+      ctx.stroke();
+
+      // Wall Oscilloscope Monitors & Giant Lava Lamps on Left & Right Walls
+      for (const sideX of [305, 920]) {
+        roundRect(sideX - 42, 165, 84, 72, 10);
+        ctx.fillStyle = '#120838'; ctx.fill();
+        ctx.strokeStyle = '#00E676'; ctx.lineWidth = 3;
+        ctx.beginPath();
+        for (let wx = -32; wx <= 32; wx += 6) {
+          const wy = Math.sin(t * 7 + wx * 0.25) * 18;
+          if (wx === -32) ctx.moveTo(sideX + wx, 201 + wy);
+          else ctx.lineTo(sideX + wx, 201 + wy);
+        }
+        ctx.stroke();
+
+        // Lava Lamp below monitor
+        roundRect(sideX - 20, 255, 40, 95, 18);
+        ctx.fillStyle = '#240E63'; ctx.fill();
+        ctx.fillStyle = '#FF4081';
+        ctx.beginPath();
+        ctx.arc(sideX, 305 + Math.sin(t * 2.4 + sideX) * 22, 13, 0, Math.PI * 2);
+        ctx.arc(sideX, 285 - Math.sin(t * 1.9 + sideX) * 15, 9, 0, Math.PI * 2);
+        ctx.fill();
+      }
+
+      // Lab Hex/Tile Floor + Glowing Neon Grid Lines across bottom 1/3
+      ctx.fillStyle = '#261C47';
+      ctx.fillRect(-300, 540, VW + 600, 400);
+      ctx.strokeStyle = 'rgba(0, 229, 255, 0.22)';
+      ctx.lineWidth = 3;
+      for (let fy = 560; fy < 800; fy += 45) {
+        ctx.beginPath(); ctx.moveTo(-100, fy); ctx.lineTo(VW + 100, fy); ctx.stroke();
+      }
+      for (let fx = 40; fx < 1280; fx += 110) {
+        ctx.beginPath(); ctx.moveTo(fx, 540); ctx.lineTo(fx + (fx - 640) * 0.3, 800); ctx.stroke();
+      }
+
+      drawChainConduits();
+
+      // --- 6 ACTIVE LAB MACHINES ---
+      // M0 (UL): Dual Tesla Coil Sphere Tower (175, 195)
+      drawLabTesla(175, 205, state.machinePhase[0], state.machineEnergy[0]);
+      // M1 (ML): Multi-Flask Bubbling Chemistry Bench (160, 460)
+      drawLabBeakers(160, 475, state.machinePhase[1], state.machineEnergy[1]);
+      // M2 (TC): Ceiling Crystal Laser Prism (620, 110)
+      drawLabCeilingPrism(620, 88, state.machinePhase[2], state.machineEnergy[2]);
+      // M3 (UR): Right Upper Radar & Periscope Dish (1065, 205)
+      drawLabRadar(1065, 210, state.machinePhase[3], state.machineEnergy[3]);
+      // M4 (MR): Right Giant Spinning Capsule Incubator (1015, 460)
+      drawLabIncubator(1015, 470, state.machinePhase[4], state.machineEnergy[4]);
+
+    } else {
+      // ================= STAGE 3: NIGHT DEEP-SPACE BRIDGE =================
+      const bg = ctx.createLinearGradient(0, 0, 0, 540);
+      bg.addColorStop(0, '#07111E');
+      bg.addColorStop(1, '#132742');
+      ctx.fillStyle = bg;
+      ctx.fillRect(-300, -200, VW + 600, 740);
+
+      // Curved Starship Rib Bulkheads & Top Bridge Command Strip
+      ctx.fillStyle = '#0D1F33';
+      ctx.fillRect(-200, 0, VW + 400, 54);
+      for (let l = 0; l < 14; l++) {
+        ctx.fillStyle = Math.sin(t * 6 + l) > 0 ? '#00E5FF' : '#FF4081';
+        ctx.beginPath(); ctx.arc(70 + l * 88, 26, 7, 0, Math.PI * 2); ctx.fill();
+      }
+
+      // Giant Wrap-Around Space Cockpit Viewport (x:310..930, y:125..345)
+      roundRect(315, 132, 610, 210, 48);
+      ctx.fillStyle = '#030710';
+      ctx.fill();
+      ctx.save();
+      ctx.clip();
+      // Nebula glow
+      const neb = ctx.createRadialGradient(500, 220, 10, 500, 220, 220);
+      neb.addColorStop(0, 'rgba(124, 77, 255, 0.38)');
+      neb.addColorStop(1, 'rgba(0,0,0,0)');
+      ctx.fillStyle = neb;
+      ctx.fillRect(315, 132, 610, 210);
+      // Twinkling stars
+      for (let s = 0; s < 36; s++) {
+        const sx = 330 + ((s * 83) % 580);
+        const sy = 145 + ((s * 53) % 185);
+        const sr = 1.4 + Math.sin(t * 4 + s) * 1.2;
+        ctx.fillStyle = '#FFF';
+        ctx.beginPath(); ctx.arc(sx, sy, Math.max(0.5, sr), 0, Math.PI * 2); ctx.fill();
+      }
+      // Shooting comet
+      const shootX = 330 + ((t * 170) % 660);
+      ctx.strokeStyle = '#80D8FF'; ctx.lineWidth = 4;
+      ctx.beginPath(); ctx.moveTo(shootX, 175); ctx.lineTo(shootX - 48, 155); ctx.stroke();
+      // Ringed Saturn + Crescent Moon
+      ctx.fillStyle = '#FFB74D';
+      ctx.beginPath(); ctx.arc(785, 225, 42, 0, Math.PI * 2); ctx.fill();
+      ctx.strokeStyle = '#FFE082'; ctx.lineWidth = 8;
+      ctx.beginPath(); ctx.ellipse(785, 225, 76, 18, -0.28, 0, Math.PI * 2); ctx.stroke();
+      ctx.fillStyle = '#4DD0E1';
+      ctx.beginPath(); ctx.arc(425, 255, 26, 0, Math.PI * 2); ctx.fill();
+      ctx.restore();
+      ctx.strokeStyle = '#00E5FF';
+      ctx.lineWidth = 9;
+      roundRect(315, 132, 610, 210, 48);
+      ctx.stroke();
+
+      // Blinking Starship Instrument Banks across Mid Wall
+      for (let bank = 0; bank < 2; bank++) {
+        const bx = bank === 0 ? 330 : 735;
+        roundRect(bx, 362, 175, 54, 10);
+        ctx.fillStyle = '#091526'; ctx.fill();
+        const cols = ['#00E676', '#FFEA00', '#00B0FF', '#FF4081'];
+        for (let k = 0; k < 5; k++) {
+          ctx.fillStyle = Math.sin(t * 7 + k + bank * 2) > -0.2 ? cols[k % 4] : '#1C3144';
+          roundRect(bx + 14 + k * 32, 376, 22, 26, 5);
+          ctx.fill();
+        }
+      }
+
+      // Metallic Spaceship Deck Floor + Illuminated Cyan Runway Strips in Bottom 1/3!
+      ctx.fillStyle = '#182C46';
+      ctx.fillRect(-300, 540, VW + 600, 400);
+      ctx.fillStyle = '#00E5FF';
+      ctx.fillRect(-300, 540, VW + 600, 7);
+      for (let d = 0; d < 7; d++) {
+        const dx = 130 + d * 170;
+        ctx.fillStyle = Math.sin(t * 4 - d * 0.6) > 0 ? 'rgba(0, 229, 255, 0.45)' : 'rgba(0, 229, 255, 0.14)';
+        roundRect(dx - 45, 635, 90, 22, 8);
+        ctx.fill();
+      }
+
+      drawChainConduits();
+
+      // --- 6 ACTIVE SPACESHIP MACHINES ---
+      // M0 (UL): Photon Star-Radar Turret (175, 195)
+      drawSpaceTurret(175, 200, state.machinePhase[0], state.machineEnergy[0]);
+      // M1 (ML): Glowing Warp Core Reactor (155, 445)
+      drawSpaceWarpCore(155, 440, state.machinePhase[1], state.machineEnergy[1]);
+      // M2 (TC): Ceiling Zero-G Tractor Beam Emitter (620, 108)
+      drawSpaceTractorDome(620, 84, state.machinePhase[2], state.machineEnergy[2]);
+      // M3 (UR): Right Upper Friendly Alien Pod Hatch (1065, 200)
+      drawSpaceAlienPod(1065, 205, state.machinePhase[3], state.machineEnergy[3]);
+      // M4 (MR): Right Twin Holo-Planet Launcher Console (1015, 460)
+      drawSpaceHoloLauncher(1015, 470, state.machinePhase[4], state.machineEnergy[4]);
+    }
+
+    // Wall Power Outlet Pillar & Thick Cord on far right (always clearly readable!)
+    drawWallOutletAndCord();
+  }
+
+  // Foreground Layer (Bottom 1/3 floor machine M5 + left/right foreground corner props so bottom floor feels lush!)
+  function drawStageForegroundFloor() {
+    const st = state.stage;
+    const ph = state.machinePhase[5];
+    const en = state.machineEnergy[5];
+    const mx = state.moverX;
+
+    // Left & Right Foreground Corner Props (anchoring bottom-left & bottom-right of screen)
+    if (st === 0) {
+      // Bottom-left wooden toy blocks & basket
+      roundRect(24, 680, 110, 82, 14);
+      ctx.fillStyle = '#FFB74D'; ctx.fill();
+      ctx.strokeStyle = '#F57C00'; ctx.lineWidth = 4; ctx.stroke();
+      // M5: Colorful Toy Locomotive / RoboVac cruising along foreground track!
+      ctx.save();
+      ctx.translate(mx, 706);
+      roundRect(-52, -26, 104, 42, 18);
+      ctx.fillStyle = '#26C6DA'; ctx.fill();
+      roundRect(-24, -48, 48, 26, 10);
+      ctx.fillStyle = '#FF7043'; ctx.fill();
+      ctx.fillStyle = en > 0.2 ? '#FFEA00' : '#FFF';
+      ctx.beginPath(); ctx.arc(-28, 16, 14, 0, Math.PI * 2); ctx.arc(28, 16, 14, 0, Math.PI * 2); ctx.fill();
+      ctx.restore();
+
+    } else if (st === 1) {
+      // Bottom-left steel toolbox & barrel
+      roundRect(24, 682, 115, 76, 10);
+      ctx.fillStyle = '#E53935'; ctx.fill();
+      ctx.fillStyle = '#CFD8DC'; ctx.fillRect(58, 672, 46, 12);
+      // M5: Factory Yellow Mini-Forklift Cart on foreground rail
+      ctx.save();
+      ctx.translate(mx, 706);
+      roundRect(-54, -30, 108, 44, 10);
+      ctx.fillStyle = '#FDD835'; ctx.fill();
+      ctx.strokeStyle = '#263238'; ctx.lineWidth = 4; ctx.stroke();
+      ctx.fillStyle = '#37474F';
+      ctx.beginPath(); ctx.arc(-30, 16, 15, 0, Math.PI * 2); ctx.arc(30, 16, 15, 0, Math.PI * 2); ctx.fill();
+      ctx.restore();
+
+    } else if (st === 2) {
+      // Bottom-left glowing specimen battery crate
+      roundRect(24, 682, 112, 78, 14);
+      ctx.fillStyle = '#4527A0'; ctx.fill();
+      ctx.fillStyle = '#00E676'; roundRect(42, 702, 76, 36, 8); ctx.fill();
+      // M5: Lab Hover-Pod Collector gliding across foreground floor
+      ctx.save();
+      ctx.translate(mx, 702 + Math.sin(ph * 3) * 6);
+      ctx.fillStyle = 'rgba(0, 229, 255, 0.35)';
+      ctx.beginPath(); ctx.ellipse(0, 22, 56, 12, 0, 0, Math.PI * 2); ctx.fill();
+      roundRect(-50, -20, 100, 36, 18);
+      ctx.fillStyle = '#CE93D8'; ctx.fill();
+      ctx.fillStyle = '#00E5FF';
+      ctx.beginPath(); ctx.arc(0, -20, 22, Math.PI, 0); ctx.fill();
+      ctx.restore();
+
+    } else {
+      // Bottom-left space cargo module
+      roundRect(24, 682, 116, 78, 14);
+      ctx.fillStyle = '#1E3A5F'; ctx.fill();
+      ctx.strokeStyle = '#00E5FF'; ctx.lineWidth = 4; ctx.stroke();
+      // M5: 6-Wheeled Space Rover patrolling foreground bridge deck
+      ctx.save();
+      ctx.translate(mx, 706);
+      roundRect(-54, -24, 108, 36, 12);
+      ctx.fillStyle = '#ECEFF1'; ctx.fill();
+      ctx.strokeStyle = '#00E5FF'; ctx.lineWidth = 4; ctx.stroke();
+      // Rover eye mast
+      ctx.fillStyle = '#455A64'; ctx.fillRect(14, -46, 8, 24);
+      ctx.fillStyle = en > 0.2 ? '#FF4081' : '#00E5FF';
+      ctx.beginPath(); ctx.arc(18, -48, 11, 0, Math.PI * 2); ctx.fill();
+      ctx.fillStyle = '#263238';
+      for (const wx of [-34, 0, 34]) {
+        ctx.beginPath(); ctx.arc(wx, 15, 13, 0, Math.PI * 2); ctx.fill();
+      }
+      ctx.restore();
+    }
+  }
+
+  // --- Individual Machine Renderers (M0..M4 for all 4 Stages) ---
+  function drawMorningClock(x, y, ph, en) {
+    ctx.save();
+    ctx.translate(x, y);
+    ctx.rotate(Math.sin(ph * 2) * (0.04 + en * 0.12));
+    const pAng = Math.sin(ph * 2.5) * (0.35 + en * 0.4);
+    ctx.strokeStyle = '#8D6E63'; ctx.lineWidth = 5;
+    ctx.beginPath(); ctx.moveTo(0, 42); ctx.lineTo(Math.sin(pAng) * 52, 42 + Math.cos(pAng) * 52); ctx.stroke();
+    ctx.fillStyle = '#FFD54F';
+    ctx.beginPath(); ctx.arc(Math.sin(pAng) * 52, 42 + Math.cos(pAng) * 52, 13, 0, Math.PI * 2); ctx.fill();
+    roundRect(-44, -38, 88, 84, 12); ctx.fillStyle = '#A1887F'; ctx.fill();
+    ctx.fillStyle = '#E53935';
+    ctx.beginPath(); ctx.moveTo(-54, -32); ctx.lineTo(0, -72); ctx.lineTo(54, -32); ctx.closePath(); ctx.fill();
+    ctx.fillStyle = '#FFF'; ctx.beginPath(); ctx.arc(0, 4, 26, 0, Math.PI * 2); ctx.fill();
+    ctx.strokeStyle = '#3E2723'; ctx.lineWidth = 3;
+    ctx.beginPath(); ctx.moveTo(0, 4); ctx.lineTo(Math.cos(ph) * 18, 4 + Math.sin(ph) * 18); ctx.stroke();
+    ctx.restore();
+  }
+
+  function drawMorningToaster(x, y, ph, en) {
+    ctx.save();
+    ctx.translate(x, y - Math.abs(Math.sin(ph * 3)) * en * 14);
+    const jump = Math.abs(Math.sin(ph * 2.6)) * (10 + en * 40);
+    ctx.fillStyle = '#D7A86E';
+    roundRect(-34, -44 - jump, 30, 36, 7); ctx.fill();
+    roundRect(4, -40 - jump * 0.85, 30, 36, 7); ctx.fill();
+    roundRect(-54, -22, 108, 62, 18);
+    ctx.fillStyle = '#FF8A80'; ctx.fill();
+    ctx.strokeStyle = '#E53935'; ctx.lineWidth = 4; ctx.stroke();
+    ctx.fillStyle = '#FFF'; ctx.fillRect(-36, -6, 60, 10);
+    ctx.restore();
+  }
+
+  function drawMorningCeilingChute(x, y, ph, en) {
+    ctx.save();
+    ctx.translate(x, y);
+    ctx.fillStyle = '#FFB74D';
+    ctx.fillRect(-26, -55, 52, 48);
+    const flare = Math.sin(ph * 4) * en * 8;
+    ctx.fillStyle = '#FF7043';
+    ctx.beginPath();
+    ctx.moveTo(-36, -10); ctx.lineTo(36, -10);
+    ctx.lineTo(54 + flare, 26); ctx.lineTo(-54 - flare, 26);
+    ctx.closePath(); ctx.fill();
+    ctx.restore();
+  }
+
+  function drawMorningGumballTower(x, y, ph, en) {
+    ctx.save();
+    ctx.translate(x, y);
+    ctx.rotate(Math.sin(ph * 4) * en * 0.08);
+    roundRect(-38, 18, 76, 82, 12);
+    ctx.fillStyle = '#EF5350'; ctx.fill();
+    ctx.fillStyle = '#FFE082'; roundRect(-16, 54, 32, 28, 6); ctx.fill();
+    ctx.fillStyle = 'rgba(225, 245, 254, 0.85)';
+    ctx.beginPath(); ctx.arc(0, -24, 52, 0, Math.PI * 2); ctx.fill();
+    const gCols = ['#FF5252', '#FFCA28', '#29B6F6', '#66BB6A', '#AB47BC'];
+    for (let g = 0; g < 7; g++) {
+      const a = ph * 1.5 + g * 0.9;
+      ctx.fillStyle = gCols[g % 5];
+      ctx.beginPath();
+      ctx.arc(Math.cos(a) * 26, -20 + Math.sin(a * 1.3) * 22, 12, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.strokeStyle = '#EF5350'; ctx.lineWidth = 6;
+    ctx.beginPath(); ctx.arc(0, -24, 52, 0, Math.PI * 2); ctx.stroke();
+    ctx.restore();
+  }
+
+  function drawMorningToyDrum(x, y, ph, en) {
+    ctx.save();
+    ctx.translate(x, y - Math.abs(Math.sin(ph * 4)) * en * 12);
+    roundRect(-68, -62, 136, 136, 22);
+    ctx.fillStyle = '#80DEEA'; ctx.fill();
+    ctx.strokeStyle = '#00ACC1'; ctx.lineWidth = 5; ctx.stroke();
+    ctx.save();
+    ctx.translate(0, 8);
+    ctx.rotate(ph * 2.4);
+    ctx.fillStyle = '#FFF';
+    ctx.beginPath(); ctx.arc(0, 0, 44, 0, Math.PI * 2); ctx.fill();
+    ctx.fillStyle = '#FF80AB';
+    ctx.beginPath(); ctx.arc(16, 0, 16, 0, Math.PI * 2); ctx.fill();
+    ctx.fillStyle = '#FFD54F';
+    ctx.beginPath(); ctx.arc(-14, 12, 14, 0, Math.PI * 2); ctx.fill();
+    ctx.restore();
+    ctx.restore();
+  }
+
+  function drawFactorySteamBoiler(x, y, ph, en) {
+    ctx.save();
+    ctx.translate(x, y);
+    roundRect(-52, -45, 104, 115, 22);
+    ctx.fillStyle = '#FF7043'; ctx.fill();
+    ctx.strokeStyle = '#37474F'; ctx.lineWidth = 6; ctx.stroke();
+    ctx.fillStyle = '#FDD835';
+    roundRect(-24, -72, 48, 28, 6); ctx.fill();
+    const puffY = -88 - ((ph * 28) % 52);
+    ctx.fillStyle = en > 0.2 ? 'rgba(255,235,59,0.85)' : 'rgba(255,255,255,0.65)';
+    ctx.beginPath(); ctx.arc(Math.sin(ph * 3) * 12, puffY, 18 + en * 10, 0, Math.PI * 2); ctx.fill();
+    ctx.restore();
+  }
+
+  function drawFactoryGearPress(x, y, ph, en) {
+    ctx.save();
+    ctx.translate(x, y);
+    roundRect(-70, -65, 140, 165, 14);
+    ctx.fillStyle = '#37474F'; ctx.fill();
+    drawGearWheel(-24, -12, 32, 8, ph * 1.6, '#FFB74D', '#263238');
+    drawGearWheel(28, 28, 26, 8, -ph * 2.0, '#4DD0E1', '#263238');
+    ctx.restore();
+  }
+
+  function drawFactoryCeilingClaw(x, y, ph, en) {
+    ctx.save();
+    ctx.translate(x + Math.sin(ph) * 35, y);
+    ctx.fillStyle = '#FDD835';
+    ctx.fillRect(-14, -50, 28, 52);
+    const open = 0.25 + Math.abs(Math.sin(ph * 2.5)) * (0.2 + en * 0.35);
+    ctx.strokeStyle = '#CFD8DC'; ctx.lineWidth = 9;
+    ctx.beginPath();
+    ctx.moveTo(0, 0); ctx.lineTo(-28 - open * 25, 34);
+    ctx.moveTo(0, 0); ctx.lineTo(28 + open * 25, 34);
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  function drawFactoryHopper(x, y, ph, en) {
+    ctx.save();
+    ctx.translate(x, y);
+    ctx.rotate(Math.sin(ph * 5) * en * 0.08);
+    ctx.fillStyle = '#FDD835';
+    ctx.beginPath();
+    ctx.moveTo(-64, -52); ctx.lineTo(64, -52);
+    ctx.lineTo(34, 42); ctx.lineTo(-34, 42);
+    ctx.closePath(); ctx.fill();
+    ctx.strokeStyle = '#37474F'; ctx.lineWidth = 6; ctx.stroke();
+    ctx.restore();
+  }
+
+  function drawFactoryConveyor(x, y, ph, en) {
+    ctx.save();
+    ctx.translate(x, y);
+    // Stamper housing on right
+    roundRect(-30, -95, 110, 95, 12);
+    ctx.fillStyle = '#FF7043'; ctx.fill();
+    roundRect(-115, 0, 220, 44, 22);
+    ctx.fillStyle = '#263238'; ctx.fill();
+    for (let i = -2; i <= 2; i++) {
+      drawGearWheel(i * 42, 22, 13, 6, ph * 2.2, '#B0BEC5', '#37474F');
+    }
+    const bx = -85 + ((ph * 42) % 160);
+    roundRect(bx - 20, -38, 40, 38, 7);
+    ctx.fillStyle = '#29B6F6'; ctx.fill();
+    ctx.restore();
+  }
+
+  function drawLabTesla(x, y, ph, en) {
+    ctx.save();
+    ctx.translate(x, y);
+    ctx.fillStyle = '#7E57C2';
+    roundRect(-32, 10, 64, 68, 10); ctx.fill();
+    for (let r = 0; r < 3; r++) {
+      roundRect(-42, -12 - r * 18, 84, 10, 5);
+      ctx.fillStyle = '#00E5FF'; ctx.fill();
+    }
+    ctx.fillStyle = '#E0F7FA';
+    ctx.beginPath(); ctx.arc(0, -68, 28, 0, Math.PI * 2); ctx.fill();
+    ctx.strokeStyle = '#FFEA00'; ctx.lineWidth = 3.5;
+    for (let i = 0; i < 4; i++) {
+      const a = ph * 3.5 + i * 1.57;
+      ctx.beginPath();
+      ctx.moveTo(0, -68);
+      ctx.lineTo(Math.cos(a) * (38 + en * 24), -68 + Math.sin(a) * (38 + en * 24));
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
+
+  function drawLabBeakers(x, y, ph, en) {
+    ctx.save();
+    ctx.translate(x, y);
+    roundRect(-75, 0, 150, 78, 12);
+    ctx.fillStyle = '#512DA8'; ctx.fill();
+    const cols = ['#00E676', '#FF4081', '#00E5FF'];
+    for (let b = 0; b < 3; b++) {
+      const bx = -44 + b * 44;
+      ctx.fillStyle = 'rgba(255,255,255,0.28)';
+      ctx.beginPath(); ctx.arc(bx, -28, 20, 0, Math.PI * 2); ctx.fill();
+      ctx.fillStyle = cols[b];
+      ctx.beginPath(); ctx.arc(bx, -24, 16, 0, Math.PI); ctx.fill();
+      const by = -36 - ((ph * 32 + b * 19) % 48);
+      ctx.beginPath(); ctx.arc(bx + Math.sin(ph * 4 + b) * 6, by, 6 + en * 4, 0, Math.PI * 2); ctx.fill();
+    }
+    ctx.restore();
+  }
+
+  function drawLabCeilingPrism(x, y, ph, en) {
+    ctx.save();
+    ctx.translate(x, y);
+    ctx.fillStyle = '#4527A0';
+    ctx.fillRect(-30, -45, 60, 32);
+    ctx.fillStyle = en > 0.2 ? '#FF4081' : '#00E5FF';
+    ctx.beginPath();
+    ctx.moveTo(-36, -13); ctx.lineTo(36, -13); ctx.lineTo(0, 34 + en * 10);
+    ctx.closePath(); ctx.fill();
+    ctx.restore();
+  }
+
+  function drawLabRadar(x, y, ph, en) {
+    ctx.save();
+    ctx.translate(x, y);
+    ctx.fillStyle = '#7E57C2';
+    ctx.fillRect(-14, 18, 28, 72);
+    ctx.rotate(Math.sin(ph * 1.8) * (0.4 + en * 0.45));
+    ctx.fillStyle = '#E1BEE7';
+    ctx.beginPath(); ctx.arc(0, 0, 48, -Math.PI * 0.8, Math.PI * 0.2); ctx.fill();
+    ctx.strokeStyle = '#00E5FF'; ctx.lineWidth = 3.5;
+    const wr = 16 + ((ph * 28) % 48);
+    ctx.beginPath(); ctx.arc(-14, -14, wr, -2.6, -1.0); ctx.stroke();
+    ctx.restore();
+  }
+
+  function drawLabIncubator(x, y, ph, en) {
+    ctx.save();
+    ctx.translate(x, y);
+    roundRect(-64, -75, 128, 150, 28);
+    ctx.fillStyle = 'rgba(0, 229, 255, 0.25)'; ctx.fill();
+    ctx.strokeStyle = '#B388FF'; ctx.lineWidth = 6; ctx.stroke();
+    ctx.save();
+    ctx.rotate(ph * 2.5);
+    for (let i = 0; i < 4; i++) {
+      ctx.rotate(Math.PI / 2);
+      ctx.fillStyle = i % 2 === 0 ? '#FFEA00' : '#FF4081';
+      ctx.beginPath(); ctx.arc(0, -32, 13, 0, Math.PI * 2); ctx.fill();
+    }
+    ctx.restore();
+    ctx.restore();
+  }
+
+  function drawSpaceTurret(x, y, ph, en) {
+    ctx.save();
+    ctx.translate(x, y);
+    roundRect(-52, -42, 104, 84, 18);
+    ctx.fillStyle = '#102A43'; ctx.fill();
+    ctx.strokeStyle = '#00E5FF'; ctx.lineWidth = 5; ctx.stroke();
+    ctx.strokeStyle = '#00E676'; ctx.lineWidth = 3;
+    ctx.beginPath(); ctx.arc(0, 0, 26, 0, Math.PI * 2); ctx.stroke();
+    ctx.beginPath();
+    ctx.moveTo(0, 0);
+    ctx.lineTo(Math.cos(ph * 2.5) * 26, Math.sin(ph * 2.5) * 26);
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  function drawSpaceWarpCore(x, y, ph, en) {
+    ctx.save();
+    ctx.translate(x, y);
+    roundRect(-48, -105, 96, 215, 24);
+    ctx.fillStyle = '#102A43'; ctx.fill();
+    ctx.strokeStyle = '#486581'; ctx.lineWidth = 6; ctx.stroke();
+    for (let r = 0; r < 5; r++) {
+      const ry = -76 + r * 38;
+      const pulse = 0.5 + 0.5 * Math.sin(ph * 4 - r * 0.9);
+      ctx.fillStyle = en > 0.2 ? `hsl(${(ph * 95 + r * 55) % 360}, 95%, 65%)` : `rgba(0, 229, 255, ${0.35 + pulse * 0.55})`;
+      roundRect(-34, ry - 9, 68, 18, 8);
+      ctx.fill();
+    }
+    ctx.restore();
+  }
+
+  function drawSpaceTractorDome(x, y, ph, en) {
+    ctx.save();
+    ctx.translate(x, y);
+    ctx.fillStyle = '#1E3A5F';
+    ctx.beginPath(); ctx.arc(0, -18, 48, 0, Math.PI); ctx.fill();
+    ctx.fillStyle = `rgba(100, 255, 218, ${0.22 + en * 0.25})`;
+    ctx.beginPath();
+    ctx.moveTo(-28, 18); ctx.lineTo(28, 18);
+    ctx.lineTo(52, 68); ctx.lineTo(-52, 68);
+    ctx.closePath(); ctx.fill();
+    ctx.restore();
+  }
+
+  function drawSpaceAlienPod(x, y, ph, en) {
+    ctx.save();
+    ctx.translate(x, y);
+    ctx.fillStyle = '#1E3A5F';
+    ctx.beginPath(); ctx.arc(0, 0, 56, 0, Math.PI * 2); ctx.fill();
+    ctx.strokeStyle = '#64FFDA'; ctx.lineWidth = 6; ctx.stroke();
+    const bob = Math.sin(ph * 3) * (6 + en * 12);
+    ctx.fillStyle = '#B388FF';
+    ctx.beginPath(); ctx.arc(0, 10 + bob, 26, 0, Math.PI * 2); ctx.fill();
+    ctx.fillStyle = '#FFF';
+    ctx.beginPath(); ctx.arc(0, 5 + bob, 10, 0, Math.PI * 2); ctx.fill();
+    ctx.fillStyle = '#111';
+    ctx.beginPath(); ctx.arc(Math.sin(ph) * 3, 5 + bob, 4.5, 0, Math.PI * 2); ctx.fill();
+    ctx.restore();
+  }
+
+  function drawSpaceHoloLauncher(x, y, ph, en) {
+    ctx.save();
+    ctx.translate(x, y);
+    roundRect(-66, 15, 132, 74, 16);
+    ctx.fillStyle = '#243B53'; ctx.fill();
+    ctx.strokeStyle = '#00E5FF'; ctx.lineWidth = 4; ctx.stroke();
+    const hy = -34 + Math.sin(ph * 2.5) * 10;
+    ctx.strokeStyle = en > 0.2 ? '#FF80AB' : '#40C4FF';
+    ctx.lineWidth = 3.5;
+    ctx.beginPath(); ctx.arc(0, hy, 42 + en * 8, 0, Math.PI * 2); ctx.stroke();
+    ctx.beginPath(); ctx.ellipse(0, hy, 42 + en * 8, 15, ph, 0, Math.PI * 2); ctx.stroke();
+    ctx.restore();
+  }
+
+  function drawWallOutletAndCord() {
+    roundRect(1172, 505, 48, 72, 10);
+    ctx.fillStyle = '#ECEFF1'; ctx.fill();
+    ctx.strokeStyle = '#90A4AE'; ctx.lineWidth = 3.5; ctx.stroke();
+    ctx.fillStyle = '#37474F';
+    ctx.fillRect(1187, 530, 5, 18);
+    ctx.fillRect(1200, 530, 5, 18);
+
+    const px = state.cordPlugX;
+    const py = state.cordPlugY;
+    ctx.strokeStyle = '#212121';
+    ctx.lineWidth = 11;
+    ctx.lineCap = 'round';
+    ctx.beginPath();
+    ctx.moveTo(state.btn.baseX + 70, 565);
+    ctx.bezierCurveTo(860, 595, 1030, 588, px - 18, py);
+    ctx.stroke();
+
+    ctx.save();
+    ctx.translate(px, py);
+    if (state.plugPulled) {
+      ctx.rotate(0.45);
+      ctx.fillStyle = '#CFD8DC';
+      ctx.fillRect(10, -8, 16, 5);
+      ctx.fillRect(10, 3, 16, 5);
+    }
+    roundRect(-18, -15, 30, 30, 7);
+    ctx.fillStyle = '#455A64'; ctx.fill();
+    ctx.restore();
+  }
+
+  // ==================== RED BUTTON & OBSTACLES ====================
+  function drawRedButton() {
+    const btn = state.btn;
+    const s = btn.scale;
+    const dep = btn.pressDepth * 18;
+
+    ctx.save();
+    ctx.translate(btn.x, btn.y);
+    ctx.scale(s, s);
+
+    ctx.fillStyle = 'rgba(0,0,0,0.24)';
+    ctx.beginPath(); ctx.ellipse(0, 64, 116, 26, 0, 0, Math.PI * 2); ctx.fill();
+
+    roundRect(-106, 16, 212, 52, 20);
+    ctx.fillStyle = '#455A64'; ctx.fill();
+    ctx.save();
+    roundRect(-96, 25, 192, 34, 12);
+    ctx.clip();
+    ctx.fillStyle = '#FDD835';
+    ctx.fillRect(-100, 20, 200, 44);
+    ctx.fillStyle = '#263238';
+    for (let hx = -130; hx < 130; hx += 34) {
+      ctx.beginPath();
+      ctx.moveTo(hx, 20); ctx.lineTo(hx + 18, 20);
+      ctx.lineTo(hx - 2, 68); ctx.lineTo(hx - 20, 68);
+      ctx.closePath(); ctx.fill();
+    }
+    ctx.restore();
+
+    ctx.fillStyle = '#B0BEC5';
+    ctx.beginPath(); ctx.ellipse(0, 18, 95, 28, 0, 0, Math.PI * 2); ctx.fill();
+
+    const pulse = 0.5 + 0.5 * Math.sin(state.time * 4.5);
+    ctx.fillStyle = `rgba(255, 61, 61, ${0.15 + pulse * 0.14 + btn.glow * 0.35})`;
+    ctx.beginPath(); ctx.arc(0, -18 + dep, 110 + pulse * 10, 0, Math.PI * 2); ctx.fill();
+
+    const domeGrad = ctx.createRadialGradient(-28, -50 + dep, 12, 0, -15 + dep, 95);
+    domeGrad.addColorStop(0, '#FF8A80');
+    domeGrad.addColorStop(0.35, '#FF1744');
+    domeGrad.addColorStop(1, '#B71C1C');
+
+    ctx.fillStyle = '#8E0000';
+    ctx.beginPath(); ctx.ellipse(0, 14, 84, 23, 0, 0, Math.PI * 2); ctx.fill();
+
+    ctx.fillStyle = domeGrad;
+    ctx.beginPath();
+    ctx.arc(0, -16 + dep, 84, Math.PI, 0);
+    ctx.lineTo(84, 12);
+    ctx.ellipse(0, 12, 84, 23, 0, 0, Math.PI);
+    ctx.closePath(); ctx.fill();
+
+    ctx.fillStyle = 'rgba(255,255,255,0.52)';
+    ctx.beginPath(); ctx.ellipse(-28, -46 + dep, 26, 13, -0.45, 0, Math.PI * 2); ctx.fill();
+
+    ctx.restore();
+  }
+
+  function drawObstacle() {
+    const obs = state.obstacle;
+    const btn = state.btn;
+    if (obs.type === 'none') return;
+
+    if (obs.type === 'box') {
+      ctx.save();
+      ctx.translate(obs.x, obs.y);
+      ctx.rotate(obs.dragging ? 0.08 : Math.sin(state.time * 12) * (3 - obs.hp) * 0.03);
+      roundRect(-120, -104, 240, 180, 12);
+      ctx.fillStyle = '#D7A86E'; ctx.fill();
+      ctx.strokeStyle = '#8D6E63'; ctx.lineWidth = 6; ctx.stroke();
+      ctx.fillStyle = '#BC8F56'; ctx.fillRect(-120, -104, 240, 28);
+      ctx.fillStyle = '#FFE082'; ctx.fillRect(-25, -104, 50, 72);
+      ctx.strokeStyle = '#D32F2F'; ctx.lineWidth = 12; ctx.lineCap = 'round';
+      ctx.beginPath();
+      ctx.moveTo(-30, -10); ctx.lineTo(30, 44);
+      ctx.moveTo(30, -10); ctx.lineTo(-30, 44);
+      ctx.stroke();
+      ctx.restore();
+
+    } else if (obs.type === 'lid') {
+      ctx.save();
+      ctx.translate(obs.x, obs.y);
+      ctx.fillStyle = '#78909C';
+      ctx.beginPath(); ctx.arc(0, 22, 114, Math.PI, 0); ctx.closePath(); ctx.fill();
+      ctx.strokeStyle = '#455A64'; ctx.lineWidth = 7; ctx.stroke();
+      ctx.strokeStyle = '#FFD600'; ctx.lineWidth = 14; ctx.lineCap = 'round';
+      ctx.beginPath(); ctx.arc(0, -92, 26, Math.PI, 0); ctx.stroke();
+      ctx.restore();
+
+    } else if (obs.type === 'hand') {
+      ctx.save();
+      ctx.strokeStyle = '#90A4AE'; ctx.lineWidth = 16;
+      ctx.beginPath();
+      ctx.moveTo(state.robot.x + 55, state.robot.y - 30);
+      ctx.quadraticCurveTo((state.robot.x + obs.x) * 0.5, obs.y - 90, obs.x, obs.y);
+      ctx.stroke();
+      ctx.translate(obs.x, obs.y);
+      ctx.fillStyle = '#4DD0E1';
+      ctx.beginPath(); ctx.arc(0, 0, 60, 0, Math.PI * 2); ctx.fill();
+      ctx.strokeStyle = '#00838F'; ctx.lineWidth = 6; ctx.stroke();
+      ctx.strokeStyle = '#FF1744'; ctx.lineWidth = 8;
+      ctx.beginPath(); ctx.arc(0, 0, 30, 0, Math.PI * 2); ctx.moveTo(-20, -20); ctx.lineTo(20, 20); ctx.stroke();
+      ctx.restore();
+
+    } else if (obs.type === 'tape') {
+      const angles = [-0.45, 0.48, 0.04];
+      const offsets = [-22, 12, -5];
+      for (let i = 0; i < 3; i++) {
+        if (!obs.tapeStrips[i]) continue;
+        ctx.save();
+        ctx.translate(btn.x, btn.y - 12 + offsets[i]);
+        ctx.rotate(angles[i]);
+        roundRect(-130, -17, 260, 34, 6);
+        ctx.fillStyle = '#FFD600'; ctx.fill();
+        ctx.clip();
+        ctx.fillStyle = '#212121';
+        for (let sx = -135; sx < 135; sx += 36) {
+          ctx.beginPath();
+          ctx.moveTo(sx, -20); ctx.lineTo(sx + 18, -20);
+          ctx.lineTo(sx + 2, 20); ctx.lineTo(sx - 16, 20);
+          ctx.fill();
+        }
+        ctx.restore();
+      }
+
+    } else if (obs.type === 'smoke') {
+      for (const p of obs.smokePuffs) {
+        if (!p.alive) continue;
+        ctx.fillStyle = 'rgba(236, 239, 241, 0.92)';
+        ctx.beginPath();
+        ctx.arc(btn.x + p.ox + Math.sin(state.time * 3 + p.ox) * 8, btn.y - 20 + p.oy, p.r, 0, Math.PI * 2);
+        ctx.fill();
+      }
+
+    } else if (obs.type === 'balloons') {
+      for (const b of obs.balloons) {
+        if (b.popped) continue;
+        const bx = btn.x + b.ox;
+        const by = btn.y + b.oy + Math.sin(state.time * 5 + b.ox) * 6;
+        ctx.strokeStyle = '#ECEFF1'; ctx.lineWidth = 3;
+        ctx.beginPath(); ctx.moveTo(btn.x + b.ox * 0.4, btn.y - 35); ctx.lineTo(bx, by + 36); ctx.stroke();
+        ctx.fillStyle = b.color;
+        ctx.beginPath(); ctx.ellipse(bx, by, 33, 40, 0, 0, Math.PI * 2); ctx.fill();
+      }
+
+    } else if (obs.type === 'magnet') {
+      ctx.strokeStyle = '#546E7A'; ctx.lineWidth = 8;
+      ctx.beginPath(); ctx.moveTo(620, 0); ctx.lineTo(obs.x, obs.y - 38); ctx.stroke();
+      ctx.save();
+      ctx.translate(obs.x, obs.y);
+      ctx.lineWidth = 21; ctx.strokeStyle = '#E53935';
+      ctx.beginPath(); ctx.arc(0, 0, 34, Math.PI, 0); ctx.lineTo(34, 34); ctx.moveTo(-34, 0); ctx.lineTo(-34, 34); ctx.stroke();
+      ctx.fillStyle = '#CFD8DC';
+      ctx.fillRect(-45, 22, 22, 16); ctx.fillRect(23, 22, 22, 16);
+      ctx.restore();
+
+    } else if (obs.type === 'decoys') {
+      for (const d of obs.decoys) {
+        ctx.save();
+        ctx.translate(d.x, d.y);
+        ctx.fillStyle = '#546E7A';
+        ctx.beginPath(); ctx.ellipse(0, 18, d.r * 0.95, 21, 0, 0, Math.PI * 2); ctx.fill();
+        ctx.fillStyle = d.color;
+        ctx.beginPath();
+        ctx.arc(0, -6, d.r * 0.85, Math.PI, 0);
+        ctx.ellipse(0, 12, d.r * 0.85, 19, 0, 0, Math.PI);
+        ctx.fill();
+        ctx.restore();
+      }
+    }
+  }
+
+  // ==================== ROBOT GUIDE & 10 ANGRY FACES ====================
+  function drawRobotFaceScreen(cx, cy, w, h, faceId, inDark = false) {
+    if (!inDark) {
+      roundRect(cx - w / 2, cy - h / 2, w, h, 16);
+      ctx.fillStyle = faceId >= 4 ? '#2B0909' : '#102027';
+      ctx.fill();
+      ctx.strokeStyle = faceId >= 6 ? '#FF5252' : '#4DD0E1';
+      ctx.lineWidth = 4;
+      ctx.stroke();
+    }
+
+    const eyeCol = faceId === 0 ? '#40C4FF'
+      : faceId <= 2 ? '#FFCA28'
+      : faceId <= 5 ? '#FF5252'
+      : '#FFEA00';
+
+    ctx.save();
+    ctx.translate(cx, cy);
+    ctx.fillStyle = eyeCol;
+    ctx.strokeStyle = eyeCol;
+    ctx.lineCap = 'round';
+
+    const ex = w * 0.24;
+    const ey = -h * 0.08;
+
+    if (faceId === 0) {
+      const lookX = inDark ? 0 : (state.btn.x > state.robot.x ? 4 : -4);
+      ctx.beginPath();
+      ctx.arc(-ex + lookX, ey, w * 0.11, 0, Math.PI * 2);
+      ctx.arc(ex + lookX, ey, w * 0.11, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.lineWidth = 4;
+      ctx.beginPath(); ctx.moveTo(-w * 0.12, h * 0.22); ctx.lineTo(w * 0.12, h * 0.22); ctx.stroke();
+    } else if (faceId === 1) {
+      ctx.fillRect(-ex - 10, ey - 4, 20, 10);
+      ctx.fillRect(ex - 10, ey - 4, 20, 10);
+      ctx.lineWidth = 4;
+      ctx.beginPath(); ctx.moveTo(-16, h * 0.24); ctx.quadraticCurveTo(0, h * 0.14, 16, h * 0.26); ctx.stroke();
+    } else if (faceId === 2) {
+      ctx.beginPath(); ctx.arc(-ex, ey + 3, 9, 0, Math.PI * 2); ctx.arc(ex, ey + 3, 9, 0, Math.PI * 2); ctx.fill();
+      ctx.lineWidth = 5;
+      ctx.beginPath();
+      ctx.moveTo(-ex - 12, ey - 10); ctx.lineTo(-ex + 10, ey - 2);
+      ctx.moveTo(ex + 12, ey - 10); ctx.lineTo(ex - 10, ey - 2);
+      ctx.stroke();
+      ctx.beginPath(); ctx.arc(0, h * 0.32, 14, Math.PI * 1.15, Math.PI * 1.85); ctx.stroke();
+    } else if (faceId === 3) {
+      ctx.lineWidth = 5;
+      ctx.beginPath();
+      ctx.moveTo(-ex - 12, ey - 10); ctx.lineTo(-ex + 10, ey);
+      ctx.moveTo(ex + 12, ey - 10); ctx.lineTo(ex - 10, ey);
+      ctx.stroke();
+      ctx.fillRect(-ex - 7, ey + 1, 14, 9);
+      ctx.fillRect(ex - 7, ey + 1, 14, 9);
+      ctx.lineWidth = 3.5;
+      ctx.beginPath();
+      for (let i = -3; i <= 3; i++) {
+        const mx = i * (w * 0.08);
+        const my = h * 0.23 + (i % 2 === 0 ? -5 : 5);
+        if (i === -3) ctx.moveTo(mx, my); else ctx.lineTo(mx, my);
+      }
+      ctx.stroke();
+    } else if (faceId === 4) {
+      ctx.lineWidth = 3.5;
+      for (const sgn of [-1, 1]) {
+        ctx.beginPath();
+        for (let a = 0; a < 11; a += 0.4) {
+          const r = a * 1.25;
+          const px = sgn * ex + Math.cos(a + state.time * 8) * r;
+          const py = ey + Math.sin(a + state.time * 8) * r;
+          if (a === 0) ctx.moveTo(px, py); else ctx.lineTo(px, py);
+        }
+        ctx.stroke();
+      }
+      ctx.fillRect(-18, h * 0.18, 36, 12);
+    } else if (faceId === 5) {
+      ctx.lineWidth = 5;
+      ctx.beginPath();
+      ctx.moveTo(-ex - 10, ey - 9); ctx.lineTo(-ex + 6, ey); ctx.lineTo(-ex - 10, ey + 9);
+      ctx.moveTo(ex + 10, ey - 9); ctx.lineTo(ex - 6, ey); ctx.lineTo(ex + 10, ey + 9);
+      ctx.stroke();
+      roundRect(-18, h * 0.12, 36, 18, 6); ctx.stroke();
+    } else if (faceId === 6) {
+      ctx.beginPath();
+      ctx.moveTo(-ex - 13, ey - 10); ctx.lineTo(-ex + 11, ey - 1); ctx.lineTo(-ex - 8, ey + 10); ctx.closePath();
+      ctx.moveTo(ex + 13, ey - 10); ctx.lineTo(ex - 11, ey - 1); ctx.lineTo(ex + 8, ey + 10); ctx.closePath();
+      ctx.fill();
+      ctx.lineWidth = 4;
+      ctx.beginPath(); ctx.arc(0, h * 0.34, 18, Math.PI * 1.1, Math.PI * 1.9); ctx.stroke();
+    } else if (faceId === 7) {
+      ctx.lineWidth = 4.5;
+      ctx.beginPath();
+      ctx.moveTo(-ex - 14, ey - 12); ctx.lineTo(-4, ey + 1); ctx.lineTo(0, ey - 6); ctx.lineTo(4, ey + 1); ctx.lineTo(ex + 14, ey - 12);
+      ctx.stroke();
+      ctx.beginPath(); ctx.arc(-ex, ey + 5, 7, 0, Math.PI * 2); ctx.arc(ex, ey + 5, 7, 0, Math.PI * 2); ctx.fill();
+      const chomp = Math.abs(Math.sin(state.time * 22)) * 7;
+      ctx.strokeRect(-20, h * 0.16, 40, 8 + chomp);
+    } else if (faceId === 8) {
+      ctx.fillStyle = '#FF1744';
+      ctx.beginPath(); ctx.arc(-ex, ey, 12, 0, Math.PI * 2); ctx.arc(ex, ey, 12, 0, Math.PI * 2); ctx.fill();
+      ctx.fillStyle = '#FFF';
+      ctx.beginPath(); ctx.arc(-ex + 3, ey, 4, 0, Math.PI * 2); ctx.arc(ex - 3, ey, 4, 0, Math.PI * 2); ctx.fill();
+      ctx.strokeStyle = '#FFEA00'; ctx.lineWidth = 4;
+      ctx.beginPath();
+      ctx.moveTo(-22, h * 0.27); ctx.lineTo(-10, h * 0.15); ctx.lineTo(0, h * 0.27); ctx.lineTo(10, h * 0.15); ctx.lineTo(22, h * 0.27);
+      ctx.stroke();
+    } else {
+      if (state.robot.sighDrop > 0) {
+        ctx.strokeStyle = '#80D8FF'; ctx.lineWidth = 5;
+        ctx.beginPath();
+        ctx.moveTo(-ex - 10, ey + 4); ctx.lineTo(-ex + 10, ey - 3);
+        ctx.moveTo(ex - 10, ey - 3); ctx.lineTo(ex + 10, ey + 4);
+        ctx.moveTo(-8, h * 0.24); ctx.lineTo(8, h * 0.24);
+        ctx.stroke();
+      } else {
+        ctx.fillStyle = '#FF3D00';
+        ctx.fillRect(-ex - 13, ey - 4, 26, 9);
+        ctx.fillRect(ex - 13, ey - 4, 26, 9);
+        ctx.strokeStyle = '#FF3D00'; ctx.lineWidth = 5;
+        ctx.beginPath(); ctx.moveTo(-18, h * 0.24); ctx.lineTo(18, h * 0.20); ctx.stroke();
+      }
+    }
+    ctx.restore();
+  }
+
+  function drawRobot() {
+    const rob = state.robot;
+    const ang = rob.angerLevel;
+    const shakeX = ang >= 4 ? (Math.random() - 0.5) * ang * 1.4 : 0;
+    const slumpY = rob.sighDrop * 16;
+
+    ctx.save();
+    ctx.translate(rob.x + shakeX, rob.y - rob.bounce * 22 + slumpY);
+
+    ctx.fillStyle = 'rgba(0,0,0,0.22)';
+    ctx.beginPath(); ctx.ellipse(0, 80 - slumpY, 66, 17, 0, 0, Math.PI * 2); ctx.fill();
+
+    ctx.fillStyle = '#455A64';
+    roundRect(-46, 50, 32, 28, 10); ctx.fill();
+    roundRect(14, 50, 32, 28, 10); ctx.fill();
+
+    const bodyCol = ang >= 7 ? '#FFCDD2' : '#ECEFF1';
+    roundRect(-56, -22, 112, 80, 22);
+    ctx.fillStyle = bodyCol; ctx.fill();
+    ctx.strokeStyle = '#607D8B'; ctx.lineWidth = 5; ctx.stroke();
+
+    ctx.fillStyle = ang === 0 ? '#26C6DA' : ang < 5 ? '#FFA726' : '#FF1744';
+    roundRect(-28, 4, 56, 26, 8); ctx.fill();
+
+    if (ang >= 3 && rob.sighDrop === 0) {
+      const puff = (state.time * 4) % 1;
+      ctx.fillStyle = `rgba(255,255,255,${0.85 - puff * 0.8})`;
+      ctx.beginPath();
+      ctx.arc(-82 - puff * 32, -80 - puff * 20, 12 + puff * 12, 0, Math.PI * 2);
+      ctx.arc(82 + puff * 32, -80 - puff * 20, 12 + puff * 12, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    roundRect(-66, -120, 132, 92, 26);
+    ctx.fillStyle = bodyCol; ctx.fill();
+    ctx.strokeStyle = '#607D8B'; ctx.lineWidth = 5; ctx.stroke();
+
+    ctx.fillStyle = '#FF7043';
+    roundRect(-78, -90, 12, 30, 4); ctx.fill();
+    roundRect(66, -90, 12, 30, 4); ctx.fill();
+
+    ctx.strokeStyle = '#607D8B'; ctx.lineWidth = 6;
+    ctx.beginPath(); ctx.moveTo(0, -120); ctx.lineTo(0, -146); ctx.stroke();
+
+    if (ang >= 5 && rob.sighDrop === 0) {
+      ctx.fillStyle = Math.sin(rob.sirenAngle * 2) > 0 ? '#FF1744' : '#FF9100';
+      ctx.beginPath(); ctx.arc(0, -150, 16, 0, Math.PI * 2); ctx.fill();
+    } else {
+      ctx.fillStyle = '#4DD0E1';
+      ctx.beginPath(); ctx.arc(0, -150, 11, 0, Math.PI * 2); ctx.fill();
+    }
+
+    drawRobotFaceScreen(0, -74, 106, 64, rob.faceId, false);
+
+    ctx.strokeStyle = '#78909C'; ctx.lineWidth = 13; ctx.lineCap = 'round';
+    if (state.phase === 'MARCH_OUTLET' || state.phase === 'UNPLUG_YANK' || state.phase === 'MARCH_BACK') {
+      ctx.beginPath(); ctx.moveTo(52, 4); ctx.lineTo(94, 22); ctx.stroke();
+    } else if (rob.carryingBtn) {
+      ctx.beginPath(); ctx.moveTo(52, 8); ctx.lineTo(94, 16); ctx.stroke();
+    } else {
+      ctx.beginPath();
+      ctx.moveTo(-54, 4);
+      ctx.lineTo(-84, -12 - Math.sin(state.time * 10) * ang * 3);
+      ctx.stroke();
+
+      if (state.obstacle.type !== 'hand') {
+        const wave = rob.armWave;
+        const hx = 84 + Math.sin(wave) * 18;
+        const hy = -28 - Math.cos(wave) * 10;
+        ctx.beginPath(); ctx.moveTo(54, 4); ctx.lineTo(hx, hy); ctx.stroke();
+        ctx.fillStyle = '#FF7043';
+        ctx.beginPath(); ctx.arc(hx, hy, 12, 0, Math.PI * 2); ctx.fill();
+      }
+    }
+    ctx.restore();
+  }
+
+  // ==================== 12 TOY SPRITES (SHARED BY AIRBORNE & ACCUMULATED FLOOR PILE) ====================
+  function drawToyItemSprite(it, yOffset = 0, onFloor = false) {
+    ctx.save();
+    ctx.translate(it.x, it.y - yOffset);
+    if (onFloor) {
+      ctx.fillStyle = 'rgba(0,0,0,0.16)';
+      ctx.beginPath(); ctx.ellipse(0, 16 * it.scale + yOffset * 0.4, 22 * it.scale, 7 * it.scale, 0, 0, Math.PI * 2); ctx.fill();
+    }
+    const wob = onFloor && it.wobble > 0 ? Math.sin(state.time * 24) * it.wobble * 0.22 : 0;
+    ctx.rotate(it.rot + wob);
+    ctx.scale(it.scale, it.scale);
+
+    switch (it.type) {
+      case 'duck':
+        ctx.fillStyle = '#FFEB3B';
+        ctx.beginPath(); ctx.ellipse(0, 8, 24, 17, 0, 0, Math.PI * 2); ctx.arc(12, -12, 14, 0, Math.PI * 2); ctx.fill();
+        ctx.fillStyle = '#FF9800';
+        ctx.beginPath(); ctx.moveTo(24, -14); ctx.lineTo(35, -10); ctx.lineTo(24, -6); ctx.fill();
+        ctx.fillStyle = '#222';
+        ctx.beginPath(); ctx.arc(16, -14, 2.5, 0, Math.PI * 2); ctx.fill();
+        break;
+      case 'star':
+        drawStarShape(0, 0, 5, 27, 13);
+        ctx.fillStyle = '#FFD54F'; ctx.fill();
+        ctx.strokeStyle = '#FFA000'; ctx.lineWidth = 3; ctx.stroke();
+        break;
+      case 'donut':
+        ctx.fillStyle = '#FFB74D'; ctx.beginPath(); ctx.arc(0, 0, 24, 0, Math.PI * 2); ctx.fill();
+        ctx.fillStyle = '#F48FB1'; ctx.beginPath(); ctx.arc(0, 0, 20, 0, Math.PI * 2); ctx.fill();
+        ctx.fillStyle = '#FFF'; ctx.beginPath(); ctx.arc(0, 0, 8, 0, Math.PI * 2); ctx.fill();
+        break;
+      case 'plane':
+        ctx.fillStyle = '#E1F5FE'; ctx.strokeStyle = '#29B6F6'; ctx.lineWidth = 3;
+        ctx.beginPath(); ctx.moveTo(28, 0); ctx.lineTo(-22, -18); ctx.lineTo(-12, 0); ctx.lineTo(-22, 18); ctx.closePath();
+        ctx.fill(); ctx.stroke();
+        break;
+      case 'balloon':
+        ctx.fillStyle = `hsl(${it.hue}, 85%, 62%)`;
+        ctx.beginPath(); ctx.ellipse(0, -4, 20, 24, 0, 0, Math.PI * 2); ctx.fill();
+        ctx.strokeStyle = '#CCC'; ctx.lineWidth = 2;
+        ctx.beginPath(); ctx.moveTo(0, 20); ctx.lineTo(0, 34); ctx.stroke();
+        break;
+      case 'frog':
+        ctx.fillStyle = '#66BB6A';
+        ctx.beginPath(); ctx.ellipse(0, 4, 22, 16, 0, 0, Math.PI * 2);
+        ctx.arc(-11, -12, 9, 0, Math.PI * 2); ctx.arc(11, -12, 9, 0, Math.PI * 2); ctx.fill();
+        ctx.fillStyle = '#FFF';
+        ctx.beginPath(); ctx.arc(-11, -12, 5, 0, Math.PI * 2); ctx.arc(11, -12, 5, 0, Math.PI * 2); ctx.fill();
+        break;
+      case 'note':
+        ctx.fillStyle = '#AB47BC';
+        ctx.beginPath(); ctx.ellipse(-10, 12, 9, 7, -0.3, 0, Math.PI * 2); ctx.ellipse(12, 8, 9, 7, -0.3, 0, Math.PI * 2); ctx.fill();
+        ctx.fillRect(-3, -18, 5, 30); ctx.fillRect(19, -22, 5, 30); ctx.fillRect(-3, -22, 26, 7);
+        break;
+      case 'rocket':
+        ctx.fillStyle = '#ECEFF1'; ctx.beginPath(); ctx.ellipse(0, 0, 14, 25, 0, 0, Math.PI * 2); ctx.fill();
+        ctx.fillStyle = '#FF5252'; ctx.beginPath(); ctx.moveTo(-14, -10); ctx.lineTo(0, -29); ctx.lineTo(14, -10); ctx.fill();
+        ctx.fillStyle = '#40C4FF'; ctx.beginPath(); ctx.arc(0, 0, 6, 0, Math.PI * 2); ctx.fill();
+        break;
+      case 'crown':
+        ctx.fillStyle = '#FFD600';
+        ctx.beginPath();
+        ctx.moveTo(-22, 14); ctx.lineTo(-24, -12); ctx.lineTo(-10, 2); ctx.lineTo(0, -16);
+        ctx.lineTo(10, 2); ctx.lineTo(24, -12); ctx.lineTo(22, 14); ctx.closePath(); ctx.fill();
+        break;
+      case 'beachball':
+        ctx.fillStyle = '#FF5252'; ctx.beginPath(); ctx.arc(0, 0, 22, 0, Math.PI * 2); ctx.fill();
+        ctx.fillStyle = '#FFEB3B'; ctx.beginPath(); ctx.arc(0, 0, 22, 0, Math.PI * 0.66); ctx.lineTo(0, 0); ctx.fill();
+        ctx.fillStyle = '#29B6F6'; ctx.beginPath(); ctx.arc(0, 0, 22, Math.PI * 0.66, Math.PI * 1.33); ctx.lineTo(0, 0); ctx.fill();
+        break;
+      case 'icecream':
+        ctx.fillStyle = '#D7A86E'; ctx.beginPath(); ctx.moveTo(-14, 2); ctx.lineTo(14, 2); ctx.lineTo(0, 28); ctx.closePath(); ctx.fill();
+        ctx.fillStyle = '#F8BBD0'; ctx.beginPath(); ctx.arc(0, -6, 16, 0, Math.PI * 2); ctx.fill();
+        break;
+      case 'ufo':
+        ctx.fillStyle = '#80DEEA'; ctx.beginPath(); ctx.arc(0, -4, 14, Math.PI, 0); ctx.fill();
+        ctx.fillStyle = '#B0BEC5'; ctx.beginPath(); ctx.ellipse(0, 2, 28, 10, 0, 0, Math.PI * 2); ctx.fill();
+        break;
+    }
+    ctx.restore();
+  }
+
+  // ==================== COMPACT BRIGHT CORNER COLLECTIONS ====================
+  function drawCornerCollections() {
+    // 1. TOP-LEFT: Anger Meter Stars + Stage Progress Ring
+    const popS = 1 + state.starPopAnim * 0.35;
+    ctx.save();
+    ctx.translate(42, 44);
+    ctx.scale(popS, popS);
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.88)';
+    ctx.beginPath(); ctx.arc(0, 0, 25, 0, Math.PI * 2); ctx.fill();
+    drawStarShape(0, 0, 5, 19, 8.5);
+    ctx.fillStyle = '#FFC107'; ctx.fill();
+    ctx.strokeStyle = '#FF8F00'; ctx.lineWidth = 2.5; ctx.stroke();
+    ctx.restore();
+
+    const prog = Math.min(1, state.stagePresses / PRESSES_TO_UNPLUG);
+    if (prog > 0) {
+      ctx.strokeStyle = '#FF5252';
+      ctx.lineWidth = 5;
+      ctx.beginPath();
+      ctx.arc(42, 44, 28, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * prog);
+      ctx.stroke();
+    }
+
+    const maxVis = Math.min(36, state.totalStars);
+    for (let i = 0; i < maxVis; i++) {
+      const col = i % 12;
+      const row = Math.floor(i / 12);
+      const sx = 82 + col * 22;
+      const sy = 28 + row * 22;
+      ctx.save();
+      ctx.translate(sx, sy);
+      drawStarShape(0, 0, 5, 9.5, 4.5);
+      ctx.fillStyle = i >= 24 ? '#FF80AB' : i >= 12 ? '#40C4FF' : '#FFD54F';
+      ctx.fill();
+      ctx.strokeStyle = '#FFF'; ctx.lineWidth = 1.5; ctx.stroke();
+      ctx.restore();
+    }
+
+    // 2. TOP-RIGHT: Robot Angry Face Collection
+    for (let i = 0; i < state.unlockedFaces.length; i++) {
+      const fId = state.unlockedFaces[i];
+      const fx = VW - 44 - i * 50;
+      const fy = 44;
+      ctx.save();
+      ctx.translate(fx, fy);
+      ctx.fillStyle = 'rgba(255, 255, 255, 0.9)';
+      ctx.beginPath(); ctx.arc(0, 0, 22, 0, Math.PI * 2); ctx.fill();
+      ctx.scale(0.36, 0.36);
+      drawRobotFaceScreen(0, 0, 102, 72, fId, false);
+      ctx.restore();
+    }
+
+    for (const fl of state.uiFlyers) {
+      const ease = 1 - Math.pow(1 - fl.t, 3);
+      const x = fl.x + (fl.tx - fl.x) * ease;
+      const y = fl.y + (fl.ty - fl.y) * ease - Math.sin(fl.t * Math.PI) * 85;
+      ctx.save();
+      ctx.translate(x, y);
+      if (fl.kind === 'star') {
+        drawStarShape(0, 0, 5, 17, 8);
+        ctx.fillStyle = '#FFD600'; ctx.fill();
+        ctx.strokeStyle = '#FFF'; ctx.lineWidth = 3; ctx.stroke();
+      } else {
+        ctx.scale(0.42, 0.42);
+        drawRobotFaceScreen(0, 0, 104, 72, fl.faceId, false);
+      }
+      ctx.restore();
+    }
+  }
+
+  // ==================== MAIN RENDER ====================
+  function render() {
+    const ww = canvas.width / dpr;
+    const wh = canvas.height / dpr;
+
+    ctx.save();
+    ctx.scale(dpr, dpr);
+
+    const bleedCols = ['#DCEBF7', '#455A64', '#261C47', '#0A1626'];
+    ctx.fillStyle = (state.phase === 'BLACKOUT' || state.phase === 'MARCH_BACK') ? '#050508' : bleedCols[state.stage];
+    ctx.fillRect(0, 0, ww, wh);
+
+    const sx = (Math.random() - 0.5) * state.screenShake * 2;
+    const sy = (Math.random() - 0.5) * state.screenShake * 2;
+    ctx.translate(offsetX + sx * scale, offsetY + sy * scale);
+    ctx.scale(scale, scale);
+
+    if (state.phase === 'BLACKOUT' || state.phase === 'MARCH_BACK') {
+      ctx.fillStyle = '#040407';
+      ctx.fillRect(-400, -300, VW + 800, VH + 600);
+
+      const sockGlow = ctx.createRadialGradient(1195, 540, 5, 1195, 540, 170);
+      sockGlow.addColorStop(0, state.phase === 'MARCH_BACK' ? 'rgba(128, 216, 255, 0.28)' : 'rgba(255, 255, 255, 0.09)');
+      sockGlow.addColorStop(1, 'rgba(0,0,0,0)');
+      ctx.fillStyle = sockGlow;
+      ctx.fillRect(1010, 370, 350, 330);
+
+      drawWallOutletAndCord();
+
+      const blink = Math.sin(state.time * 5) > -0.88;
+      if (blink) {
+        drawRobotFaceScreen(state.robot.x, state.robot.y - 74 + state.robot.sighDrop * 16, 106, 64, 9, true);
+      }
+
+      for (const ds of state.darkSparks) {
+        const a = 1 - ds.life / ds.maxLife;
+        ctx.save();
+        ctx.globalAlpha = a;
+        drawStarShape(ds.x, ds.y, 4, 10, 4);
+        ctx.fillStyle = '#FFF59D'; ctx.fill();
+        ctx.restore();
+      }
+    } else {
+      drawStageBackgroundAndMidground();
+
+      for (const pw of state.pulseWaves) {
+        ctx.strokeStyle = `rgba(255, 214, 0, ${pw.alpha * 0.65})`;
+        ctx.lineWidth = 7;
+        ctx.beginPath();
+        ctx.ellipse(pw.x, pw.y + 36, pw.r, pw.r * 0.3, 0, 0, Math.PI * 2);
+        ctx.stroke();
+      }
+
+      // Draw Robot, Red Button, and Active Obstacle
+      if (state.robot.carryingBtn) {
+        drawRobot();
+        drawRedButton();
+      } else {
+        drawRedButton();
+        drawRobot();
+      }
+      drawObstacle();
+
+      // Accumulated Floor Pile behind foreground track (y <= 705)
+      for (const fp of state.floorPile) {
+        if (fp.y <= 705) drawToyItemSprite(fp, fp.hopY, true);
+      }
+
+      // Foreground Bottom-1/3 Machine (M5) & Corner Props
+      drawStageForegroundFloor();
+
+      // Accumulated Floor Pile in very front (y > 705)
+      for (const fp of state.floorPile) {
+        if (fp.y > 705) drawToyItemSprite(fp, fp.hopY, true);
+      }
+
+      // Airborne popping items
+      for (const it of state.flyingItems) {
+        drawToyItemSprite(it, 0, false);
+      }
+
+      // Spark particles
+      for (const pt of state.particles) {
+        const alpha = 1 - pt.life / pt.maxLife;
+        ctx.fillStyle = pt.color;
+        ctx.globalAlpha = alpha;
+        ctx.beginPath(); ctx.arc(pt.x, pt.y, pt.r * alpha, 0, Math.PI * 2); ctx.fill();
+      }
+      ctx.globalAlpha = 1;
+
+      if (state.phase === 'STAGE_INTRO') {
+        const flashA = Math.max(0, 1 - state.phaseTimer * 2.5);
+        if (flashA > 0) {
+          ctx.fillStyle = `rgba(255, 255, 240, ${flashA * 0.65})`;
+          ctx.fillRect(-300, -200, VW + 600, VH + 400);
+        }
+      }
+
+      drawCornerCollections();
+    }
+
+    ctx.restore();
+  }
+
+  function loop(now) {
+    const dt = Math.min(0.05, (now - lastTime) / 1000);
+    lastTime = now;
+    update(dt);
+    render();
+    requestAnimationFrame(loop);
+  }
+  requestAnimationFrame(loop);
+})();
+</script>
+</body>
+</html>
